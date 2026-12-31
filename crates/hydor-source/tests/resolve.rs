@@ -210,3 +210,41 @@ fn nothing_of_the_repository_runs() {
     let bare = entries.find(|path| path.is_dir()).unwrap();
     assert!(!bare.join("hooks").exists() || folder_is_empty(&bare.join("hooks")));
 }
+
+#[test]
+fn a_damaged_repository_is_downloaded_again() {
+    let repo = Repo::new();
+    let (_, locked) = repo.resolve(tag("v1"), None).unwrap();
+    let git = repo.folder.path().join("cache/git");
+    let bare = || {
+        let mut entries = fs::read_dir(&git)
+            .unwrap()
+            .map(|entry| entry.unwrap().path());
+        entries.find(|path| path.is_dir()).unwrap()
+    };
+    let damages: [&dyn Fn(); 5] = [
+        &|| fs::write(bare().join("shallow.lock"), "").unwrap(),
+        &|| fs::remove_dir_all(bare().join("objects")).unwrap(),
+        &|| fs::remove_dir_all(bare().join("refs")).unwrap(),
+        &|| fs::write(bare().join("HEAD"), "roto").unwrap(),
+        &|| {
+            let tree = repo.git(&["rev-parse", "v1^{tree}"]);
+            let (folder, name) = tree.split_at(2);
+            let object = bare().join("objects").join(folder).join(name);
+            fs::remove_file(object).unwrap();
+        },
+    ];
+    for damage in damages {
+        damage();
+        fs::remove_dir_all(repo.folder.path().join("cache/trees")).unwrap();
+        let (_, same) = repo.resolve(tag("v1"), Some(&locked)).unwrap();
+        assert_eq!(same, locked);
+    }
+}
+
+#[test]
+fn a_commit_that_never_existed_is_a_mistake_of_the_manifest() {
+    let repo = Repo::new();
+    let found = error(repo.resolve(rev(&"a".repeat(40)), None));
+    assert_eq!(found.code.as_str(), "source.ref_not_found");
+}

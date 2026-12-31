@@ -162,11 +162,22 @@ impl SystemGit {
         self
     }
 
+    /// Leaves a repository ready to be used. The caller has the right to change it, so a lock of git
+    /// is of a run that died. One that is not complete is made again: everything in it can be
+    /// downloaded.
     fn init(&self, repo: &Path) -> Result<(), GitError> {
-        if repo.join("HEAD").is_file() {
-            return Ok(());
+        let failed = |error: io::Error| GitError::Failed(error.to_string());
+        let head = fs::read_to_string(repo.join("HEAD")).unwrap_or_default();
+        let is_complete = head.starts_with("ref: refs/")
+            && repo.join("objects").is_dir()
+            && repo.join("refs").is_dir();
+        if is_complete {
+            return remove_locks(repo).map_err(failed);
         }
-        fs::create_dir_all(repo).map_err(|error| GitError::Failed(error.to_string()))?;
+        if repo.exists() {
+            fs::remove_dir_all(repo).map_err(failed)?;
+        }
+        fs::create_dir_all(repo).map_err(failed)?;
         let args = ["init", "--quiet", "--bare", "--template=", "--", "."];
         self.run(repo, &args, Vec::new(), MAX_OUTPUT).map(drop)
     }
@@ -231,8 +242,7 @@ impl SystemGit {
         }
         let start = Instant::now();
         let done = self.execute(folder, args, input, most)?;
-        let shown = redact(&args.join(" "));
-        debug!("git {shown}: {} ms", start.elapsed().as_millis());
+        debug!("git {}: {} ms", args.join(" "), start.elapsed().as_millis());
         if done.status.success() {
             return Ok(done.output);
         }
@@ -332,6 +342,25 @@ impl SystemGit {
             errors,
         })
     }
+}
+
+/// Removes the locks of git from a repository, except from its objects, which have none.
+fn remove_locks(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            if entry.file_name() != "objects" {
+                remove_locks(&path)?;
+            }
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+        {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 /// What a run of git left.
@@ -467,7 +496,7 @@ impl Git for SystemGit {
             .split(|byte| *byte == 0)
             .filter(|line| !line.is_empty())
         {
-            let entry = parse_entry(line, &prefix).and_then(|entry| check_entry(entry, label));
+            let entry = check_entry(parse_entry(line, &prefix), label);
             entries.extend(findings.keep(entry));
         }
         if let Err(error) = check_limits(&entries, label, limits) {
@@ -523,19 +552,19 @@ fn check_version(text: &str) -> Result<(), GitError> {
 }
 
 /// Reads `<mode> <type> <object> <size>\t<path>`.
-fn parse_entry(line: &[u8], prefix: &str) -> Result<TreeEntry, Diagnostic> {
+fn parse_entry(line: &[u8], prefix: &str) -> TreeEntry {
     let line = String::from_utf8_lossy(line);
     let (fields, path) = line.split_once('\t').unwrap_or((&line, ""));
     let mut fields = fields.split_whitespace();
     let mode = fields.next().unwrap_or_default().to_owned();
     let object = fields.nth(1).unwrap_or_default().to_owned();
     let size = fields.next().and_then(|size| size.parse().ok());
-    Ok(TreeEntry {
+    TreeEntry {
         mode,
         object,
         size: size.unwrap_or(0),
         path: path.strip_prefix(prefix).unwrap_or(path).to_owned(),
-    })
+    }
 }
 
 /// Checks that an entry is a file that every system can have.

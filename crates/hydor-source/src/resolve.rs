@@ -1,6 +1,8 @@
 //! Finds the exact content of a git source.
 
+use std::fs;
 use std::io;
+use std::path::Path;
 
 use hydor_core::diagnostic::{Code, Diagnostic, Diagnostics, Location};
 use hydor_core::git::{CommitId, GitRef, GitUrl};
@@ -111,11 +113,11 @@ impl GitSource<'_> {
                     .ok_or_else(|| self.ref_not_found())?
             }
         };
-        git.fetch(&repo, self.url, &commit)
-            .map_err(|error| self.error(error))?;
-        let label = self.shown(&commit);
-        let pack = git.read_pack(&repo, &commit, self.subdir, &label, &Limits::DEFAULT);
-        let pack = pack.map_err(|error| self.error(error))??;
+        let read = self.read(&repo, &commit, git);
+        let pack = read.map_err(|error| match error {
+            GitError::CommitMissing if locked.is_none() => self.ref_not_found(),
+            error => self.error(error),
+        })??;
         let hash = pack.hash();
         if locked.is_some_and(|(_, expected)| *expected != hash) {
             return Err(self.hash_mismatch(&commit).into());
@@ -127,19 +129,45 @@ impl GitSource<'_> {
         Ok((pack, self.locked(&commit, hash)))
     }
 
-    /// Commit that the reference names now.
+    /// Downloads a commit and reads its pack. If the repository of the cache cannot be read, it is
+    /// downloaded again: everything in it can be.
+    fn read(
+        &self,
+        repo: &Path,
+        commit: &CommitId,
+        git: &dyn Git,
+    ) -> Result<Result<PackTree, Diagnostics>, GitError> {
+        let label = self.shown(commit);
+        let read = || {
+            git.fetch(repo, self.url, commit)?;
+            Ok(git.read_pack(repo, commit, self.subdir, &label, &Limits::DEFAULT))
+        };
+        match read()? {
+            Err(GitError::Failed(error)) => {
+                debug!("se descarga otra vez {}: {error}", self.name);
+                fs::remove_dir_all(repo).map_err(|error| GitError::Failed(error.to_string()))?;
+                read()?
+            }
+            pack => pack,
+        }
+    }
+
+    /// Commit that the tag or the branch names now. A `rev` never names another one.
     ///
     /// # Errors
     ///
     /// Fails if the repository cannot be read or does not have it.
-    pub fn latest(&self, cache: &Cache, git: &dyn Git) -> Result<CommitId, Diagnostic> {
+    pub fn latest(&self, cache: &Cache, git: &dyn Git) -> Result<Option<CommitId>, Diagnostic> {
+        if let GitRef::Rev(_) = self.reference {
+            return Ok(None);
+        }
         let (repo, _guard) = cache
             .repository(self.url)
             .map_err(|error| self.cache_error(&error))?;
         let found = git
             .find(&repo, self.url, self.reference)
             .map_err(|error| self.error(error))?;
-        found.ok_or_else(|| self.ref_not_found())
+        found.map(Some).ok_or_else(|| self.ref_not_found())
     }
 
     /// Text that identifies a pack in the cache.
