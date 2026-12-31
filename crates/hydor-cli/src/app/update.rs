@@ -8,7 +8,7 @@ use hydor_core::manifest::Manifest;
 use hydor_fs::store::{ProjectLock, write_lock};
 use hydor_source::resolve::UNKNOWN_PACK;
 
-use super::project::{Sources, read_lock, read_manifest, read_source};
+use super::project::{Sources, read_lock, read_manifest, read_source, system_git};
 use super::{Exit, Outcome, Place};
 
 /// What an `update` did.
@@ -67,11 +67,12 @@ fn update(
     };
     let mut findings = Findings::default();
     let mut packs = Vec::new();
+    let git = system_git(place);
     for (name, source) in &manifest.sources {
         if pack.is_some_and(|pack| pack != name.as_str()) {
             continue;
         }
-        let Some((_, new)) = findings.keep_all(read_source(place, name, source, None)) else {
+        let Some((_, new)) = findings.keep_all(read_source(place, &git, name, source, None)) else {
             continue;
         };
         let before = old.as_ref().and_then(|old| old.packs.get(name));

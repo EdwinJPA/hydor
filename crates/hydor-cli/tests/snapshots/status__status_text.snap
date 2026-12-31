@@ -4,6 +4,7 @@ expression: run.stdout
 ---
 Packs
   p  1.2.0  path+../pack
+     Automatización
 
 Recursos
   editado       p:skill/edited

@@ -8,6 +8,7 @@ cli.missing_reference
 cli.unknown_destination
 cli.unknown_resource
 cli.usage
+fs.block_left
 fs.block_restored
 fs.blocked_path
 fs.broken_block

@@ -6,7 +6,7 @@ use hydor_core::diagnostic::{Diagnostic, Diagnostics};
 use hydor_core::reconcile::{Force, Plan};
 use hydor_core::trust::Approvals;
 use hydor_fs::apply::{Job, Stop, apply};
-use hydor_fs::store::{ProjectLock, STATE_FILE};
+use hydor_fs::store::{FOLDER, ProjectLock};
 
 use super::project::{Cleaning, Sources, prepare_clean};
 use super::{Exit, Outcome, Place};
@@ -21,7 +21,7 @@ pub(crate) fn run(place: &Place, force: bool) -> Outcome<Plan> {
 
 fn locked(place: &Place, force: bool, sources: &mut Sources) -> Result<Outcome<Plan>, Diagnostics> {
     let nothing = Plan::default();
-    if !place.root.join(STATE_FILE).exists() {
+    if !place.root.join(FOLDER).exists() {
         return Ok(Outcome::finished(nothing, Vec::new(), Exit::Success));
     }
     let force = Force {
@@ -69,11 +69,14 @@ fn finish(root: &Path, cleaning: Cleaning) -> Outcome<Plan> {
         Ok(()) => Outcome::finished(plan, diagnostics, Exit::Success),
         Err(Stop::Interrupted) => Outcome::finished(plan, diagnostics, Exit::Failure),
         Err(Stop::Failed {
-            completed, error, ..
+            completed,
+            blocks,
+            error,
+            ..
         }) => {
             let exit = Exit::of_failure(error.code);
             diagnostics.push(*error);
-            plan.blocks.edits.clear();
+            plan.blocks.edits.truncate(blocks);
             for change in plan.targets.iter_mut().flat_map(|plan| &mut plan.changes) {
                 let operations = &mut change.operations;
                 operations.retain(|operation| completed.contains(operation.path()));

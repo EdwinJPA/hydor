@@ -2,7 +2,7 @@
 
 use std::io;
 
-use hydor_core::blocks::{BlockEdit, hash_of};
+use hydor_core::blocks::{BlockEdit, lines_of};
 use hydor_core::diagnostic::{Diagnostic, Severity};
 use hydor_core::id::{ResourceId, is_invisible};
 use hydor_core::json::JsonEdit;
@@ -286,7 +286,7 @@ pub(super) fn block_action(edit: &BlockEdit) -> &'static str {
     } else if edit
         .before
         .as_deref()
-        .and_then(|text| hash_of(text, &edit.block.id))
+        .and_then(|text| lines_of(text, &edit.block.id))
         .is_none()
     {
         "create"

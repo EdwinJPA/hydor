@@ -15,7 +15,7 @@ expression: "run.stdout.replace(&version, \"\\\"[version]\\\"\")"
         "source": "path+../pack",
         "version": "1.2.0",
         "kind": "harness",
-        "description": null,
+        "description": "Automatización",
         "commit": null,
         "update_available": null
       }

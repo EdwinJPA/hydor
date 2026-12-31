@@ -10,4 +10,4 @@ expression: "{\n    let after = fs::read_to_string(sandbox.path(EXCLUDE)).unwrap
 /.hydor/
 /.worktreeinclude
 /hydor.local.toml
-# <<< hydor .
+# <<< hydor . 9b8a9e4cea5a

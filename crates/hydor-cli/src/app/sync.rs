@@ -20,6 +20,8 @@ pub(crate) struct Report {
     pub(crate) applied: bool,
     /// Position of the operation that failed.
     pub(crate) failed_at: Option<usize>,
+    /// Whether the user has already seen what needs an approval.
+    pub(crate) was_asked: bool,
 }
 
 /// What the user says about a `sync` beforehand, and how to ask for the rest.
@@ -76,6 +78,7 @@ fn finish(root: &Path, options: Options<'_>, checked: Checked<Project>) -> Outco
         project,
         applied: false,
         failed_at: None,
+        was_asked: options.ask.is_some(),
     };
     let project = &report.project;
     let blockers = project.plan.explain_blockers();
@@ -126,16 +129,20 @@ fn finish(root: &Path, options: Options<'_>, checked: Checked<Project>) -> Outco
     Outcome::finished(report, diagnostics, exit)
 }
 
-/// Explains the approvals that the user does not give. After the first no, nothing else is asked.
+/// Explains the approvals that are missing. If there is somebody to ask, the first no is enough:
+/// they already know what they refused.
 fn refused(plan: &Plan, mut options: Options<'_>) -> Vec<Diagnostic> {
     let mut refused = Vec::new();
     for request in plan.requests() {
         let id = request.resource.to_string();
         let is_approved = options.approve_all
             || options.approve.contains(&id)
-            || (refused.is_empty() && options.ask.as_mut().is_some_and(|ask| ask(request)));
+            || options.ask.as_mut().is_some_and(|ask| ask(request));
         if !is_approved {
             refused.push(request.diagnostic());
+            if options.ask.is_some() {
+                break;
+            }
         }
     }
     refused
@@ -260,7 +267,7 @@ mod tests {
             false
         });
         assert_eq!((questions, outcome.exit), (1, Exit::Blocked));
-        assert_eq!(outcome.diagnostics.len(), 2);
+        assert_eq!(outcome.diagnostics.len(), 1);
         assert!(!folder.path().join("project/.claude").exists());
         assert!(!folder.path().join("data").exists());
     }

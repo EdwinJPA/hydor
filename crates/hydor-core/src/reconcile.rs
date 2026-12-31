@@ -1218,9 +1218,8 @@ impl Plan {
         }
         for edit in &self.blocks.edits {
             let (file, id) = (edit.block.file.as_str(), &edit.block.id);
-            let after = edit.after.record.as_ref();
-            let after = after.map_or_else(|| "nothing".to_owned(), |after| after.hash.to_string());
-            field(format!("lines {file} {id} {after}"));
+            let lines: Vec<&str> = edit.block.lines.iter().map(String::as_str).collect();
+            field(format!("lines {file} {id} {}", lines.join("\n")));
         }
         for blocker in &self.blocks.blockers {
             field(format!("block {} {}", blocker.code, blocker.message));
@@ -1295,7 +1294,8 @@ impl Blocker {
                 CONFLICT,
                 format!("`{path}` ya existe y no lo creó Hydor"),
                 format!(
-                    "para usar la versión del pack: `hydor sync --force={path}`; para conservar la tuya, quita el recurso del pack"
+                    "para usar la versión del pack: `hydor sync --force={path}`; para conservar la tuya, excluye `{}` en el perfil",
+                    self.resource
                 ),
             ),
             BlockerReason::OtherCase(other) => Diagnostic::error(
@@ -1307,7 +1307,8 @@ impl Blocker {
                 DRIFT,
                 format!("`{path}` cambió desde el último sync"),
                 format!(
-                    "para usar la versión del pack: `hydor sync --force={path}`; para conservar la tuya, quita el recurso del pack"
+                    "para usar la versión del pack: `hydor sync --force={path}`; para conservar la tuya, excluye `{}` en el perfil",
+                    self.resource
                 ),
             ),
             BlockerReason::Blocked(BlockReason::Symlink(link)) => Diagnostic::error(
@@ -1328,7 +1329,7 @@ impl Blocker {
             BlockerReason::InvalidJson(invalid) => Diagnostic::error(
                 INVALID_JSON,
                 format!("`{}`: {}", path.path, invalid.message),
-                "corrígelo en esa posición y repite la orden",
+                "corrígelo y repite la orden; si está vacío, escribe `{}` o bórralo",
             )
             .at(Location {
                 file: path.path.to_string(),
@@ -1342,7 +1343,8 @@ impl Blocker {
                     self.resource, others
                 ),
                 format!(
-                    "si no lo es, añádela otra vez con `hydor sync --force={path}`; para conservar tu versión, quita el recurso del pack"
+                    "si no lo es, añádela otra vez con `hydor sync --force={path}`; para conservar tu versión, excluye `{}` en el perfil",
+                    self.resource
                 ),
             ),
         };

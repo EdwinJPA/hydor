@@ -57,6 +57,8 @@ pub enum Stop {
         path: Option<RelPath>,
         /// Destinations of the operations that were done before.
         completed: BTreeSet<RelPath>,
+        /// How many blocks were changed before.
+        blocks: usize,
         /// What happened.
         error: Box<Diagnostic>,
     },
@@ -84,8 +86,12 @@ pub fn apply_until(
 ) -> Result<(), Stop> {
     let steps = Steps::new(job)?;
     let mut done = steps.run(checkpoint);
-    if let Err(Stop::Failed { completed, .. }) = &mut done {
+    if let Err(Stop::Failed {
+        completed, blocks, ..
+    }) = &mut done
+    {
         *completed = steps.completed();
+        *blocks = steps.blocks.borrow().len();
         let state = steps.partial_state();
         let folders = steps.folders.union(&steps.created).cloned().collect();
         steps.remove_folders(&folders, &state.targets)?;
@@ -115,6 +121,7 @@ fn failed(path: Option<&RelPath>, error: Diagnostic) -> Stop {
     Stop::Failed {
         path: path.cloned(),
         completed: BTreeSet::new(),
+        blocks: 0,
         error: Box::new(error),
     }
 }

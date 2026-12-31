@@ -110,6 +110,17 @@ impl Sandbox {
         fs::read_to_string(self.path("project").join(path)).unwrap()
     }
 
+    /// Files of a folder outside the project, which may not exist, with their content.
+    pub fn contents_of(&self, folder: &str) -> Vec<(String, Vec<u8>)> {
+        let entries = fs::read_dir(self.path(folder)).into_iter().flatten();
+        let files = entries.map(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            (name, fs::read(path).unwrap())
+        });
+        files.collect()
+    }
+
     pub fn run(&self, args: &[&str]) -> Run {
         run_with(&self.path("project"), args, &self.data())
     }

@@ -204,7 +204,9 @@ fn invalid_pack_changes_nothing() {
         run.stderr
     );
     let run = sandbox.run(&["add", "../nada"]);
-    assert!(!run.stderr.contains("hydor.toml:"), "{}", run.stderr);
+    let help = "es relativa a la carpeta donde ejecutas la orden";
+    assert!(run.stderr.contains(help), "{}", run.stderr);
+    assert!(!run.stderr.contains("hydor.toml"), "{}", run.stderr);
 }
 
 #[test]

@@ -218,7 +218,10 @@ fn user_line_inside_block_survives() {
     sandbox.write(INCLUDE, &edited);
     assert_eq!(codes(&sandbox, &["sync"]), one(0, "fs.block_restored"));
     let text = sandbox.text(".worktreeinclude");
-    assert!(text.ends_with("# <<< hydor .\nmío.env\n"), "{text}");
+    assert!(
+        text.contains("# <<< hydor . ") && text.ends_with("\nmío.env\n"),
+        "{text}"
+    );
     assert_eq!(codes(&sandbox, &["sync"]), DONE);
     assert_eq!(codes(&sandbox, &["clean"]), DONE);
     assert_eq!(sandbox.text(".worktreeinclude"), "mío.env\n");
@@ -392,7 +395,7 @@ fn many_worktrees_share_the_file() {
     let exclude = fs::read_to_string(sandbox.path(EXCLUDE)).unwrap();
     for name in names {
         assert!(
-            exclude.contains(&format!("# <<< hydor .@{name}\n")),
+            exclude.contains(&format!("# <<< hydor .@{name} ")),
             "{exclude}"
         );
     }
@@ -433,4 +436,93 @@ fn a_blocked_clean_changes_nothing() {
     let data = json!({"removed": [], "kept": [], "blocks": []});
     assert_eq!(run.json()["data"], data);
     assert_eq!(sandbox.contents(), before);
+}
+
+#[test]
+fn lines_of_hydor_never_pass_for_lines_of_the_user() {
+    let sandbox = project();
+    assert_eq!(codes(&sandbox, &["sync", "--yes"]), DONE);
+    for file in [EXCLUDE, INCLUDE] {
+        let text = fs::read_to_string(sandbox.path(file)).unwrap();
+        sandbox.write(file, text.replace("/.hydor/", "mia.env\n/.hydor/"));
+    }
+    fs::remove_dir_all(sandbox.path("pack/skills")).unwrap();
+    let (code, warnings) = codes(&sandbox, &["clean"]);
+    assert_eq!((code, warnings.len()), (0, 2));
+    assert_eq!(sandbox.text(".worktreeinclude"), "mia.env\n");
+    let exclude = fs::read_to_string(sandbox.path(EXCLUDE)).unwrap();
+    assert!(exclude.ends_with("\nmia.env\n"), "{exclude}");
+    assert!(!exclude.contains("claude"), "{exclude}");
+}
+
+#[test]
+fn a_block_without_state_is_still_of_hydor() {
+    let sandbox = project();
+    let before = fs::read(sandbox.path(EXCLUDE)).unwrap();
+    assert_eq!(codes(&sandbox, &["sync", "--yes"]), DONE);
+    fs::remove_dir_all(sandbox.path("project/.hydor")).unwrap();
+    fs::remove_dir_all(sandbox.path("project/.claude")).unwrap();
+    fs::remove_dir_all(sandbox.path("pack/skills")).unwrap();
+    let (code, _) = codes(&sandbox, &["sync", "--yes"]);
+    assert_eq!(code, 0);
+    assert_eq!(codes(&sandbox, &["clean", "--force"]).0, 0);
+    let after = fs::read(sandbox.path(EXCLUDE)).unwrap();
+    assert_eq!(
+        String::from_utf8(after).unwrap(),
+        String::from_utf8(before).unwrap()
+    );
+}
+
+#[test]
+fn a_moved_project_is_warned_about_its_old_block() {
+    let sandbox = Sandbox::with_skill();
+    let manifest = sandbox
+        .text("hydor.toml")
+        .replace("../pack", "../../../pack");
+    sandbox.write("repo/apps/web/hydor.toml", manifest);
+    commit_all(&sandbox, "repo");
+    assert_eq!(run(&sandbox, "repo/apps/web", &["sync"]).code, 0);
+    fs::rename(
+        sandbox.path("repo/apps/web"),
+        sandbox.path("repo/apps/site"),
+    )
+    .unwrap();
+    let sync = run(&sandbox, "repo/apps/site", &["sync", "--json"]);
+    assert_eq!(sync.codes(), ["fs.block_left", "fs.worktree_unsupported"]);
+    let plan = run(&sandbox, "repo/apps/site", &["plan", "--check", "--json"]);
+    assert_eq!(found(&plan), DONE);
+}
+
+#[test]
+fn a_clean_that_died_at_the_end_can_be_repeated() {
+    let sandbox = project();
+    assert_eq!(codes(&sandbox, &["sync", "--yes"]), DONE);
+    let data = sandbox.contents_of("data/approvals");
+    assert_eq!(codes(&sandbox, &["clean"]), DONE);
+    assert!(sandbox.contents_of("data/approvals").is_empty());
+    for (path, bytes) in data {
+        sandbox.write(&format!("data/approvals/{path}"), bytes);
+    }
+    sandbox.write("project/.hydor/sync.lock", "");
+    assert_eq!(codes(&sandbox, &["clean"]), DONE);
+    assert!(!sandbox.path("project/.hydor").exists());
+    assert!(sandbox.contents_of("data/approvals").is_empty());
+}
+
+#[test]
+fn a_clean_that_fails_says_which_block_it_removed() {
+    let sandbox = project();
+    assert_eq!(codes(&sandbox, &["sync", "--yes"]), DONE);
+    let temp = "project/.git/info/hydor.tmp";
+    fs::create_dir(sandbox.path(temp)).unwrap();
+    let run = sandbox.run(&["clean", "--json"]);
+    assert_eq!(found(&run), one(1, "fs.io"));
+    let blocks = run.json()["data"]["blocks"].clone();
+    assert_eq!(blocks.as_array().map(Vec::len), Some(1));
+    assert_eq!(blocks[0]["path"], ".worktreeinclude");
+    assert!(!sandbox.path(INCLUDE).exists());
+    fs::remove_dir(sandbox.path(temp)).unwrap();
+    assert_eq!(codes(&sandbox, &["clean"]), DONE);
+    let exclude = fs::read_to_string(sandbox.path(EXCLUDE)).unwrap();
+    assert!(!exclude.contains("hydor"), "{exclude}");
 }

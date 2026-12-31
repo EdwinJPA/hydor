@@ -12,7 +12,9 @@ use hydor_core::select::assemble;
 use hydor_fs::manifest_edit::add_source;
 use hydor_fs::store::{ProjectLock, write_manifest};
 
-use super::project::{MANIFEST_FILE, Sources, last_tags, read_manifest, read_source, read_text};
+use super::project::{
+    MANIFEST_FILE, Sources, last_tags, read_manifest, read_source, read_text, system_git,
+};
 use super::{Exit, Outcome, Place};
 use crate::{INVALID_NAME, MISSING_REFERENCE, USAGE};
 
@@ -73,7 +75,7 @@ fn add(
     if manifest.sources.contains_key(&name) {
         return Err(duplicate(&name).into());
     }
-    let read = read_source(place, &name, &source, None);
+    let read = read_source(place, &system_git(place), &name, &source, None);
     let (tree, locked) = read.map_err(|errors| errors.without_positions_in(MANIFEST_FILE))?;
     let pack = parse_pack(&name, &tree);
     sources.keep_pack(tree);
@@ -147,6 +149,13 @@ fn read_request(place: &Place, request: &Request) -> Result<(Source, Vec<Diagnos
             ));
         }
         Source::folder(text, location.clone()).map_err(without_position)?;
+        if !Path::new(text).is_dir() {
+            return Err(Diagnostic::error(
+                manifest::PATH_NOT_FOUND,
+                format!("la carpeta `{text}` no existe"),
+                "corrige la ruta; es relativa a la carpeta donde ejecutas la orden",
+            ));
+        }
         let (path, is_absolute) = relative(&place.root, text);
         let notes = is_absolute.then(|| {
             Diagnostic::warning(

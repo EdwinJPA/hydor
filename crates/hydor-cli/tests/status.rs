@@ -8,8 +8,7 @@ use support::{SKILL, Sandbox};
 #[test]
 fn status_reports_every_situation() {
     let sandbox = Sandbox::with_skill();
-    let pack =
-        "schema_version = 1\n[pack]\nname = \"p\"\nversion = \"1.2.0\"\nkind = \"harness\"\n";
+    let pack = "schema_version = 1\n[pack]\nname = \"p\"\nversion = \"1.2.0\"\nkind = \"harness\"\ndescription = \"Automatización\"\n";
     sandbox.write("pack/hydor-pack.toml", pack);
     sandbox.write("pack/skills/edited/SKILL.md", SKILL);
     assert_eq!(sandbox.run(&["sync"]).code, 0);

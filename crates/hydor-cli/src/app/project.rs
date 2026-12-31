@@ -156,7 +156,11 @@ pub(crate) fn read_manifest(
         sources.texts.push(layer);
     }
     sources.texts.push(layers.project);
-    manifest
+    let mut manifest = manifest?;
+    if let Some(profile) = &place.profile {
+        manifest.value.use_profile(profile)?;
+    }
+    Ok(manifest)
 }
 
 /// Reads what the user configures for every project. It can be a link: it is their own file.
@@ -201,6 +205,7 @@ pub(crate) fn prepare_clean(
     let git = git_layout(root);
     let (recovered, has_state) = read_state(root, git.as_ref(), sources)?;
     if !has_state {
+        approval_store(place)?.write(&Approvals::default())?;
         return Ok(None);
     }
     let mut targets = Vec::new();
@@ -229,10 +234,7 @@ pub(crate) fn prepare(
 ) -> Result<Checked<Project>, Diagnostics> {
     let root = &place.root;
     let mut findings = Findings::default();
-    let mut manifest = keep(&mut findings, manifest);
-    if let Some(profile) = &place.profile {
-        manifest.use_profile(profile)?;
-    }
+    let manifest = keep(&mut findings, manifest);
     let old_lock = read_lock(root, sources)?;
     let git = git_layout(root);
     let (recovered, has_state) = read_state(root, git.as_ref(), sources)?;
@@ -371,10 +373,11 @@ fn read_packs(
     let mut parsed = Vec::new();
     let mut packs = BTreeMap::new();
     let mut lock = Lock::default();
+    let git = system_git(place);
     for (name, source) in &manifest.sources {
         let locked = old_lock.and_then(|lock| lock.packs.get(name));
         let locked = locked.filter(|locked| locked.source == source.label());
-        match read_source(place, name, source, locked) {
+        match read_source(place, &git, name, source, locked) {
             Ok((tree, locked)) => {
                 let size: u64 = sources.packs.iter().map(PackTree::size).sum();
                 if size + tree.size() > max_bytes {
@@ -417,6 +420,7 @@ fn read_packs(
 /// Reads the pack of a source: a repository, in the version of the lock if there is one.
 pub(crate) fn read_source(
     place: &Place,
+    git: &SystemGit,
     name: &Name,
     source: &Source,
     locked: Option<&LockedPack>,
@@ -439,7 +443,7 @@ pub(crate) fn read_source(
                 location,
             };
             let cache = Cache::new(own_folder(place.cache.as_ref(), "HYDOR_CACHE_DIR")?);
-            return source.resolve(locked, &cache, &git(place));
+            return source.resolve(locked, &cache, git);
         }
     };
     let folder = place.root.join(path);
@@ -463,6 +467,7 @@ pub(crate) fn read_source(
 /// Commit that a source names now, if it is a repository.
 pub(crate) fn latest_commit(
     place: &Place,
+    git: &SystemGit,
     name: &Name,
     source: &Source,
 ) -> Result<Option<CommitId>, Diagnostic> {
@@ -483,7 +488,7 @@ pub(crate) fn latest_commit(
                 location,
             };
             let cache = Cache::new(own_folder(place.cache.as_ref(), "HYDOR_CACHE_DIR")?);
-            source.latest(&cache, &git(place))
+            source.latest(&cache, git)
         }
     }
 }
@@ -493,12 +498,12 @@ pub(crate) fn last_tags(place: &Place, url: &GitUrl) -> Vec<String> {
     let folder = own_folder(place.cache.as_ref(), "HYDOR_CACHE_DIR");
     folder.map_or_else(
         |_| Vec::new(),
-        |folder| resolve::last_tags(url, &Cache::new(folder), &git(place)),
+        |folder| resolve::last_tags(url, &Cache::new(folder), &system_git(place)),
     )
 }
 
 /// `git` of the system. It only asks for passwords if there is somebody to answer.
-fn git(place: &Place) -> SystemGit {
+pub(crate) fn system_git(place: &Place) -> SystemGit {
     let git = SystemGit::default();
     if place.has_person {
         git
@@ -546,14 +551,9 @@ fn plan_blocks(
     let artifacts = desired.iter().flat_map(DesiredState::artifacts);
     let private = artifacts.filter(|artifact| artifact.visibility == Visibility::Private);
     let private = private.map(|artifact| (&artifact.resource, &artifact.path));
-    let known = recovered.state.targets.values();
-    let known = known.flat_map(|state| &state.files);
     let blocks = Blocks {
         repository: git.map(|git| &git.repository),
         private: &private.collect(),
-        known: &known
-            .map(|(path, record)| (&record.resource, path))
-            .collect(),
         registered: &recovered.state.blocks,
         has_state: targets.iter().any(|plan| !plan.state.is_empty()),
     };

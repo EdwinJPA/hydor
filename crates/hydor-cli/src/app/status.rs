@@ -7,7 +7,7 @@ use hydor_core::git::CommitId;
 use hydor_core::id::{Name, ResourceId};
 use hydor_core::reconcile::{BlockerReason, Force, TargetPlan};
 
-use super::project::{Project, Sources, latest_commit, prepare, read_manifest};
+use super::project::{Project, Sources, latest_commit, prepare, read_manifest, system_git};
 use super::{Exit, Outcome, Place};
 
 /// Situation of a resource.
@@ -57,12 +57,13 @@ fn read(
     let mut notes = project.notes;
     let project = project.value;
     let mut updates = BTreeMap::new();
+    let git = system_git(place);
     for (name, source) in packs.iter().filter(|_| check_updates) {
         let current = project
             .packs
             .get(name)
             .and_then(|pack| pack.commit.as_ref());
-        match latest_commit(place, name, source) {
+        match latest_commit(place, &git, name, source) {
             Ok(Some(latest)) if Some(&latest) != current => {
                 updates.insert(name.clone(), latest);
             }

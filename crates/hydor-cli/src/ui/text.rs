@@ -77,7 +77,7 @@ fn summary(project: &Project, asks: bool, color: bool) -> String {
 
 /// A plan and whether it was applied.
 pub(crate) fn sync(report: &Report, color: bool) -> String {
-    let mut text = summary(&report.project, !report.applied, color);
+    let mut text = summary(&report.project, !report.applied && !report.was_asked, color);
     if report.applied && report.project.has_changes() {
         text.push_str("Aplicado\n");
     }
@@ -133,6 +133,9 @@ pub(crate) fn status(report: &status::Report, color: bool) -> String {
             text.push_str(&paint(&note, Color::Yellow, color));
         }
         text.push('\n');
+        if let Some(description) = &pack.info.description {
+            text.push_str(&format!("  {:width$}  {}\n", "", safe(description)));
+        }
     }
     text.push_str(&match &project.profile {
         Some(profile) => format!("\nRecursos del perfil {profile}\n"),

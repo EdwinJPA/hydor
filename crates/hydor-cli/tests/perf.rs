@@ -26,6 +26,7 @@ fn perf_plan() {
         sandbox.write(&format!("pack/{folder}/r{number}{end}"), text);
     }
     let url = sandbox.repository("pack");
+    sandbox.git("project", &["init", "--quiet"]);
     let source = format!("{{ git = \"{url}\", tag = \"v1\" }}");
     let manifest = support::MANIFEST.replace("{ path = \"../pack\" }", &source);
     sandbox.write("project/hydor.toml", manifest);
@@ -40,5 +41,6 @@ fn perf_plan() {
         .collect();
     times.sort();
     let median = times[times.len() / 2];
+    eprintln!("mediana de `plan` con {RESOURCES} recursos: {median:?}");
     assert!(median < LIMIT, "{median:?} of {times:?}");
 }

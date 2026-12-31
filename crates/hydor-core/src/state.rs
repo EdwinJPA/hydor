@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::blocks::{BlockFile, BlockRecord, hash_of};
+use crate::blocks::{BlockFile, BlockRecord, lines_of};
 use crate::diagnostic::{Code, Diagnostic, Diagnostics, Location, saturating_u32};
 use crate::document::SourceText;
 use crate::id::{ContentHash, RelPath, ResourceId};
@@ -427,8 +427,8 @@ impl State {
             }
             for block in journal.blocks {
                 let text = observed.blocks.get(&block.file);
-                let found = text.and_then(|text| hash_of(text, &block.id));
-                if found == block.record.as_ref().map(|record| record.hash) {
+                let found = text.and_then(|text| lines_of(text, &block.id));
+                if found.as_ref() == block.record.as_ref().map(|record| &record.lines) {
                     let is_same = |one: &BlockRecord| one.file == block.file && one.id == block.id;
                     self.blocks.retain(|one| !is_same(one));
                     self.blocks.extend(block.record);
@@ -1024,7 +1024,7 @@ mod tests {
         let record = |lines: &str| BlockRecord {
             file: BlockFile::Exclude,
             id: ".".to_owned(),
-            hash: hash_of(&blocks(lines), ".").unwrap(),
+            lines: lines_of(&blocks(lines), ".").unwrap(),
             created_file: false,
             added_newline: true,
         };

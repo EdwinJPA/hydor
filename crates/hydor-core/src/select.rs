@@ -251,7 +251,7 @@ fn reject_duplicates(ir: &Ir, findings: &mut Findings) {
                 Diagnostic::error(
                     DUPLICATE_NAME,
                     format!("`{}` y `{}` tienen el mismo nombre", other.id, meta.id),
-                    "cambia el nombre de uno, o quita de `[sources]` uno de los packs",
+                    "excluye uno en el perfil, cambia su nombre o quita de `[sources]` uno de los packs",
                 )
                 .with_resource(meta.id.clone())
                 .at(Location::start(&meta.file)),
@@ -512,6 +512,13 @@ mod tests {
     fn rejects_duplicate_name_across_packs() {
         let found = error(vec![pack("h", &[REVIEW]), pack("c", &[REVIEW])]);
         assert_eq!(found.code, DUPLICATE_NAME);
+        assert!(
+            found
+                .help
+                .as_ref()
+                .unwrap()
+                .contains("excluye uno en el perfil")
+        );
         let message = &found.message;
         assert!(message.contains("c:skill/review") && message.contains("h:skill/review"));
         let different = [("commands/review.md", ""), ("rules/review.md", "")];

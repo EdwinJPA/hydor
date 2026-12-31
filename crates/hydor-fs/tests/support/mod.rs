@@ -189,14 +189,9 @@ impl Project {
         let target = reconcile(TargetId::new("out"), &desired, current);
         let private = desired.artifacts().iter();
         let private = private.map(|artifact| (&artifact.resource, &artifact.path));
-        let known = known
-            .files
-            .iter()
-            .map(|(path, record)| (&record.resource, path));
         let blocks = Blocks {
             repository: git.as_ref().map(|git| &git.repository),
             private: &private.collect(),
-            known: &known.collect(),
             registered: &recovered.state.blocks,
             has_state: !target.state.is_empty(),
         };

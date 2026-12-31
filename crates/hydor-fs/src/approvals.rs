@@ -65,7 +65,11 @@ impl ApprovalStore {
     }
 
     /// Replaces what the user approved. Without any approval there is no file.
-    pub(crate) fn write(&self, approvals: &Approvals) -> Result<(), Diagnostic> {
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be written.
+    pub fn write(&self, approvals: &Approvals) -> Result<(), Diagnostic> {
         self.store(approvals)
             .map_err(|error| write_error(&self.file.display().to_string(), &error))
     }

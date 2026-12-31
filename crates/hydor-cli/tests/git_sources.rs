@@ -302,3 +302,36 @@ fn update_waits_for_nobody() {
     assert!(sandbox.path("project/hydor.lock").exists());
     assert!(!sandbox.path("project/.hydor").exists());
 }
+
+#[test]
+fn a_commit_has_no_updates() {
+    let (sandbox, _) = project("rev = \"0000000\"");
+    let commit = sandbox.git("pack", &["rev-parse", "HEAD"]);
+    let text = sandbox.text("hydor.toml").replace("0000000", &commit[..9]);
+    sandbox.write("project/hydor.toml", text);
+    assert_eq!(codes(&sandbox, &["sync"]), DONE);
+    publish(&sandbox, "Otros");
+    let run = sandbox.run(&["status", "--check-updates", "--json"]);
+    assert_eq!((run.code, run.codes()), DONE);
+    assert_eq!(
+        run.json()["data"]["packs"][0]["update_available"],
+        Value::Null
+    );
+}
+
+#[test]
+fn update_forgets_sources_that_are_gone() {
+    let (sandbox, url) = project("tag = \"v1\"");
+    let more = "q = { path = \"../pack\" }\n";
+    sandbox.write("project/hydor.toml", manifest(&url, "tag = \"v1\"", more));
+    assert_eq!(codes(&sandbox, &["update"]), DONE);
+    assert!(sandbox.text("hydor.lock").contains("path+../pack"));
+    sandbox.write("project/hydor.toml", manifest(&url, "tag = \"v1\"", ""));
+    assert_eq!(codes(&sandbox, &["update"]), DONE);
+    assert!(!sandbox.text("hydor.lock").contains("path+../pack"));
+    let unknown = ["update", "--profile", "nada"];
+    assert_eq!(
+        codes(&sandbox, &unknown),
+        one(1, "manifest.unknown_profile")
+    );
+}

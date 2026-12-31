@@ -2,6 +2,7 @@
 
 use std::io::{self, BufRead, Write};
 
+use hydor_core::id::ResourceKind;
 use hydor_core::target::GrantKind;
 use hydor_core::trust::{TrustReason, TrustRequest};
 
@@ -24,7 +25,10 @@ pub(crate) fn request(request: &TrustRequest, color: bool) -> String {
         let at = format!("{}:{}", grant.location.file, grant.location.line);
         text.push_str(&format!("    {kind}  ({})\n", safe(&at)));
         if let Some(context) = &grant.context {
-            text.push_str("      cuándo:\n");
+            text.push_str(match request.resource.kind {
+                ResourceKind::Hook => "      cuándo:\n",
+                _ => "      con:\n",
+            });
             text.push_str(&rows(context));
             text.push_str("      qué:\n");
         }
