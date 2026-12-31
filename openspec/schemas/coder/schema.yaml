@@ -1,0 +1,237 @@
+name: coder
+version: 1
+description: Implementa una funcionalidad en cualquier lenguaje, con especificación, diseño, plan de pruebas y ciclo de validación
+
+artifacts:
+  - id: context
+    generates: context.md
+    description: Solicitud, fuentes, stack y compuertas de calidad reales del proyecto
+    template: context.md
+    instruction: |
+      Primera fase. Se construye con el usuario.
+
+      1. Pide, como pregunta abierta, solo lo que falte: qué quiere lograr, por qué ahora,
+         si nace de un incremento de docs/architecture/roadmap.md, fuentes y restricciones.
+      2. Explora esas fuentes, docs/adr/, docs/architecture/, docs/contracts/, el código
+         afectado y `openspec list --specs`. Si es amplio, delega en el agente
+         `codebase-explorer`, si está.
+      3. Stack: identifica lenguajes, versiones, frameworks y gestor de paquetes por sus
+         manifiestos. Anota la skill de cada uno, si existe.
+      4. Compuertas: anota los comandos reales de formato, linter, tipos, pruebas, build y
+         auditoría de dependencias, tomados del manifiesto o de la integración continua.
+         Comprueba que existen. El que falte es una brecha; no lo inventes.
+      5. Escribe context.md. Si un cambio de architect ya lo creó, complétalo.
+
+      Comprueba que cada ruta existe y anota el commit leído. Marca cada brecha como
+      bloqueante o no.
+
+      Significancia, si no nace de la hoja de ruta. El cambio altera: 1) la responsabilidad
+      de un contenedor o componente; 2) un contrato publicado; 3) el dueño, el modelo o el
+      almacén de un dato; 4) la tecnología, sin ADR; 5) un NFR publicado; 6) un límite de
+      confianza o la identidad; 7) un ADR aceptado. Con un solo «yes», detente y propón el
+      schema architect. Sigue solo si el usuario lo decide, y anótalo.
+    requires: []
+
+  - id: grill-me
+    generates: grill-me.md
+    description: Decisiones de todas las fases, resueltas con el usuario
+    template: grill-me.md
+    instruction: |
+      Fase de preguntas. Se construye con el usuario. Invoca la skill `grilling`, si
+      está.
+
+      1. Lo que el repositorio ya responde va a «Resolved by the repository», con su ruta.
+      2. Pregunta por rondas, primero las decisiones de las que dependen otras.
+      3. Cada fase termina como Resolved, Repository o N/A con motivo. No cierres mientras
+         quede una decisión que cambie algún artefacto.
+      4. Resume las decisiones y pide confirmación. Con ella, escribe el estado Ready y la
+         fecha. En avance rápido, sigue sin volver a preguntar.
+
+      Decisiones que deben quedar resueltas:
+      - context: brechas bloqueantes y significancia pendiente.
+      - proposal: problema, alcance dentro y fuera, capacidades y nombres, cambios
+        incompatibles y definición de terminado.
+      - specs: comportamiento observable, entradas, salidas, validaciones, errores y límites.
+      - design: módulos y responsabilidades, interfaz pública, errores, datos y
+        transacciones, concurrencia, dependencias nuevas, configuración y observabilidad.
+      - test-plan: niveles, pruebas de contrato, migración y seguridad, y umbrales.
+      - tasks: tamaño de las tareas, preparación del entorno y si otros agentes evalúan la
+        aceptación y revisan el diff al terminar. Recomienda que sí.
+    requires:
+      - context
+
+  - id: proposal
+    generates: proposal.md
+    description: Por qué se hace el cambio, qué cambia y qué capacidades toca
+    template: proposal.md
+    instruction: |
+      Una o dos páginas sobre el porqué. El cómo va en design.md.
+
+      - Why: problema y por qué ahora, en una o dos frases.
+      - What Changes: lista concreta. Marca lo incompatible con **BREAKING**.
+      - Architecture: incremento, ADR, componentes, datos que escribe o lee, contratos y
+        NFR, por identificador. Si el cambio altera un contrato publicado, el dueño de un
+        dato, un límite entre módulos o un ADR, detente: primero hace falta architect.
+      - Capabilities: el acuerdo con las especificaciones.
+        1. Mira el inventario con `openspec list --specs` y lee completas las relacionadas
+           con `openspec show "<id>" --type spec`.
+        2. Reutiliza la ruta exacta de una capacidad existente.
+        3. Nombra las nuevas por un comportamiento duradero (user-auth), no por el
+           trabajo (add-login), en kebab-case.
+      - Impact: código, interfaces, dependencias y sistemas afectados.
+      - Definition of done: comprobable.
+
+      Todo cambio declara al menos una capacidad. Solo si no cambia ningún comportamiento
+      especificado, pon `skip_specs: true` en su .openspec.yaml y dilo aquí.
+    requires:
+      - context
+      - grill-me
+
+  - id: specs
+    generates: "specs/**/*.md"
+    description: Comportamiento que cambia, como requisitos con escenarios
+    template: spec.md
+    instruction: |
+      Un archivo por capacidad de proposal.md, en `specs/<capability-path>/spec.md`, con la
+      ruta exacta. Describe qué hace el sistema, no cómo: sin nombres internos, librerías
+      ni pasos de implementación.
+
+      Secciones que lee el CLI, literales:
+      - `## ADDED Requirements`: comportamiento nuevo.
+      - `## MODIFIED Requirements`: copia el requisito completo de openspec/specs/, con el
+        mismo encabezado, y edítalo. Un contenido parcial pierde lo demás al archivar.
+      - `## REMOVED Requirements`: con `**Reason**` y `**Migration**`.
+      - `## RENAMED Requirements`: `- FROM: ### Requirement: <old>` y
+        `- TO: ### Requirement: <new>`.
+      - `## Purpose`: solo en una capacidad nueva, al principio, con 50 caracteres o más.
+
+      Reglas:
+      - `### Requirement: <name>` y una descripción con SHALL o MUST, de 500 caracteres
+        como máximo y un solo comportamiento.
+      - Cada requisito tiene al menos un `#### Scenario: <name>`, con cuatro almohadillas,
+        y pasos `- **WHEN**` y `- **THEN**`; `**GIVEN**` y `**AND**` si hacen falta.
+      - Cubre el caso normal, los límites, los errores y lo no permitido.
+      - Cada escenario se podrá convertir en una prueba.
+      - Coherencia con los contratos publicados.
+
+      Con `skip_specs: true`, este artefacto se omite.
+    requires:
+      - proposal
+
+  - id: design
+    generates: design.md
+    description: Diseño técnico del cambio dentro de la arquitectura existente
+    template: design.md
+    instruction: |
+      Explica cómo se construye, sin repetir la propuesta ni las especificaciones. Carga la
+      skill de cada stack de context.md y aplica sus convenciones. Ajusta el tamaño al
+      cambio.
+
+      Siempre se rellenan: Structure, Interfaces, Errors, Dependencies, Security y
+      Architecture feedback. Las demás admiten N/A con motivo.
+
+      - Structure: módulos nuevos o cambiados, responsabilidad y dirección permitida de las
+        dependencias. Sigue los patrones del código existente.
+      - Interfaces: firmas y tipos en los límites. Estados inválidos, imposibles.
+      - Errors: tipos, dónde se tratan y qué ve quien llama.
+      - Data: qué escribe y qué lee, transacciones, y migración por pasos con reversión.
+      - Concurrency: qué se ejecuta a la vez, idempotencia, límites y cancelación.
+      - Dependencies: propósito, versión, licencia y por qué no basta lo que hay.
+      - Security: límites de confianza, autorización, validación y datos sensibles.
+      - Observability: registros, métricas y configuración.
+      - Performance: presupuesto por NFR y cómo se mide.
+      - Decisions: alternativas reales y motivo.
+      - Architecture feedback: lo que la arquitectura debería aprender, o None.
+
+      Si una decisión cambia un contrato, un límite, el dueño de un dato o un ADR, detente:
+      primero hace falta architect.
+    requires:
+      - proposal
+      - specs
+
+  - id: test-plan
+    generates: test-plan.md
+    description: Prueba que demuestra cada escenario y cada NFR
+    template: test-plan.md
+    instruction: |
+      Se escribe antes que las tareas. Si está la skill `tdd`, invócala y sigue su referencia
+      test-quality.md.
+
+      - Cada escenario de specs/ tiene al menos una prueba automatizada, en el nivel más
+        barato que lo detecta: unidad, integración, contrato o extremo a extremo.
+      - Cada NFR asignado tiene una medida y un umbral.
+      - Contract tests: obligatorias por cada contrato que el cambio provee o consume,
+        contra el esquema publicado.
+      - Migration tests, si hay migración: esquema vacío, esquema anterior con datos,
+        reversión y versión anterior funcionando durante la transición.
+      - Security tests: sin permiso, recurso ajeno, entrada inválida y maliciosa.
+      - Dobles solo en las fronteras del sistema.
+      - Gates: copia de context.md los comandos que aplican. Para cada uno que se omite, el
+        motivo. Si falta una herramienta, una tarea la prepara con versión fija y permiso
+        del usuario.
+      - Acceptance: cómo se comprueba el resultado como lo haría un usuario, con el
+        producto en marcha.
+    requires:
+      - specs
+      - design
+
+  - id: tasks
+    generates: tasks.md
+    description: Tareas ordenadas, verificables y rastreables
+    template: tasks.md
+    instruction: |
+      El último grupo es el ciclo de validación de la plantilla: cópialo literal.
+
+      Resuelve antes las preguntas abiertas de design.md que cambien lo que se construye.
+
+      Solo cuenta como tarea `- [ ] X.Y <descripción>`; hecha es `- [x]`.
+
+      - Grupos `##` numerados, por dependencia. La preparación, primero.
+      - Cada tarea cabe en una sesión y dice cómo se comprueba: prueba, comando o
+        comportamiento observable.
+      - En cada grupo, la prueba que falla va antes que el código que la hace pasar.
+      - Las pruebas y la documentación de cada pieza van en su grupo, no al final.
+      - Rebanadas verticales: cada grupo deja el proyecto funcionando.
+      - «Closing» son viñetas sin casilla. feedback.md es una tabla
+        `| Item | Origin | Reference | Status | Resolved by |`; créala si falta.
+
+      Comprueba la cobertura: cada escenario, NFR y sección del diseño aparece en alguna
+      tarea.
+    requires:
+      - design
+      - test-plan
+
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: |
+    Implementa una tarea cada vez, en orden.
+
+    Antes: lee los artefactos y carga, si están, `ponytail` y la skill de cada stack.
+    Pregunta una vez si aislar el trabajo en un worktree, con `using-git-worktrees` si está,
+    y si hacer un commit por tarea.
+
+    Por tarea:
+    1. Prueba que falla, con `tdd` si está, y código mínimo que la hace pasar.
+    2. Compuertas rápidas: formato, linter, tipos y pruebas afectadas.
+    3. Si algo falla, demuestra la causa antes de corregir, con `systematic-debugging` si
+       está. Tras tres intentos, pregunta.
+    4. Resultado visto, con `verification-before-completion` si está; casilla marcada y, si
+       se aprobó, commit sin firmas, con `caveman-commit` si está.
+
+    Ciclo de validación, al terminar:
+    1. Compuertas completas en verde.
+    2. Evaluación independiente, si el usuario aprobó usar otros agentes: los escenarios, con
+       `acceptance-evaluator` si está; el diff, con `code-reviewer` si está; y la seguridad,
+       con `security-auditor` si está, cuando toca acceso, entrada externa, secretos o datos
+       personales. Si no los aprobó o no hay, revisa tú y dilo en verification.md.
+    3. Comprueba cada hallazgo antes de aplicarlo, con `receiving-code-review` si está.
+       Corrige lo crítico y lo importante, con prueba, y vuelve al paso 1.
+    4. Termina sin hallazgos graves, o a la tercera vuelta: presenta lo que queda.
+    5. Escribe verification.md: por escenario y NFR, comando o acción, resultado y fecha.
+
+    Límites:
+    - Un contrato, un límite, el dueño de un dato o un ADR no se cambian aquí: detente.
+    - Sin dependencias fuera de design.md. Ninguna prueba se desactiva para avanzar.
+
+    Sigue «Closing» antes de archivar.

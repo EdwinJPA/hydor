@@ -1,0 +1,54 @@
+name: spike
+version: 1
+description: Responde una pregunta técnica con un experimento acotado y desechable
+
+artifacts:
+  - id: question
+    generates: proposal.md
+    description: Pregunta, límite, criterio de salida y experimento
+    template: question.md
+    instruction: |
+      Un spike responde una sola pregunta que hoy bloquea una decisión. No entrega producto.
+
+      - Why: qué decisión bloquea y quién la toma. Si nace de un EXP-n de
+        docs/architecture/risks.md, cítalo.
+      - What Changes: qué se sabrá al terminar.
+      - Question: concreta y con respuesta comprobable.
+      - Hypotheses: qué esperas y qué lo desmentiría.
+      - Options: al menos dos, si se comparan alternativas.
+      - Experiment: lo mínimo que responde la pregunta, con datos parecidos a los reales y
+        condiciones iguales para cada opción.
+      - Exit criteria: qué resultado lleva a cada decisión, fijado antes de empezar.
+      - Limits: tope acordado con el usuario, en vueltas de trabajo o en gasto, y qué no se
+        hará.
+
+      Busca antes una respuesta existente: documentación oficial, ADR y código. Delega la
+      búsqueda externa en el agente `technical-researcher`, si está. Si basta, no hay spike.
+
+      No edites .openspec.yaml: este schema no lleva especificaciones.
+    requires: []
+
+  - id: tasks
+    generates: tasks.md
+    description: Pasos del experimento
+    template: tasks.md
+    instruction: |
+      Entre dos y seis casillas `- [ ] X.Y <descripción>`: preparar, medir o comparar, y
+      escribir findings.md. Cada una dice qué dato produce.
+    requires:
+      - question
+
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: |
+    - El código vive en `.harness/spikes/<change>/`. No entra en el producto ni se instala
+      nada en él. Una dependencia o un servicio de pago necesitan permiso.
+    - Repite cada medición y anota condiciones y dispersión.
+    - Al llegar al tope, para aunque no haya respuesta.
+    - Escribe findings.md: respuesta, confianza, datos, condiciones, límites del experimento
+      y recomendación según los criterios fijados.
+    - No cambies los criterios a la vista del resultado.
+    - Si la respuesta implica una decisión de arquitectura, propón un cambio con el schema
+      architect. Actualiza el EXP-n que lo originó.
+    - Reutilizar el código del experimento exige rehacerlo con coder.

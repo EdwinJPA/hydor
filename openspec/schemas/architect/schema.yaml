@@ -1,0 +1,394 @@
+name: architect
+version: 4
+description: Diseña o cambia la arquitectura de un sistema de cualquier tipo, la revisa, la publica y la traspasa a los cambios de implementación
+
+artifacts:
+  - id: context
+    generates: context.md
+    description: Solicitud, fuentes, línea base publicada y código del que depende el cambio
+    template: context.md
+    instruction: |
+      Primera fase. Se construye con el usuario.
+
+      1. Pide, como pregunta abierta, solo lo que falte: qué quiere lograr, por qué ahora,
+         sistema nuevo o existente, fuentes, plazos, presupuesto, normativa y plataformas.
+      2. Explora esas fuentes, docs/adr/, docs/architecture/ (también feedback.md),
+         docs/contracts/, el código, `openspec list --specs` y `openspec schemas`. Si es
+         amplio, delega en el agente `codebase-explorer`, si está.
+      3. Escribe context.md:
+         - Baseline: documentos publicados que el cambio puede afectar, o New system.
+         - Code: aplicaciones, servicios y esquemas de datos, con ruta y stack.
+         - Specs: capacidades relacionadas.
+         - Feedback: elementos abiertos que este cambio debe atender.
+         - Implementation schemas: los que existen. La hoja de ruta solo usa estos.
+         - Next identifiers: siguiente número libre de cada prefijo, según docs/.
+         - Gaps: lo que nadie aporta, bloqueante o no.
+      4. Conserva la sección Rules de la plantilla: obliga a todos los artefactos.
+
+      Comprueba que cada ruta existe y anota el commit leído. No edites
+      .openspec.yaml: este schema no lleva especificaciones.
+    requires: []
+
+  - id: grill-me
+    generates: grill-me.md
+    description: Decisiones de todas las fases, resueltas con el usuario
+    template: grill-me.md
+    instruction: |
+      Fase de preguntas. Se construye con el usuario. Invoca las skills `grilling` y
+      `domain-modeling`, si están; los términos y las decisiones se anotan aquí, no en un glosario ni
+      en ADR.
+
+      1. Lo que el repositorio ya responde va a «Resolved by the repository», con su ruta.
+      2. Pregunta por rondas, primero alcance y ruta. Si la ruta resulta «not significant»,
+         detente y propón el schema de implementación adecuado.
+      3. Cada fase termina como Resolved, Repository o N/A con motivo.
+      4. Resume y pide confirmación. Con ella, estado Ready y fecha. En avance rápido, sigue
+         sin volver a preguntar.
+
+      Decisiones por fase:
+      - triage: problema, alcance, áreas, ruta y responsable.
+      - requirements: actores, casos de uso, NFR con cifras, restricciones y supuestos.
+      - domain: límites entre contextos y términos ambiguos.
+      - strategy: estilo, construir o comprar, tecnologías por área y equipos.
+      - adrs: qué es irreversible y quién decide.
+      - c4: contenedores, sistemas externos y flujo crítico.
+      - clients: plataformas, render, estado, sistema de diseño, accesibilidad, idiomas.
+      - data: almacenes, consistencia, retención, datos personales, inquilinos, migración.
+      - contracts: estilo, versiones, acceso y errores.
+      - infrastructure: plataforma, entornos, despliegue, SLO y presupuesto.
+      - crosscutting: identidad, observabilidad, secretos, normativa y pruebas.
+      - risks: riesgos conocidos, tolerancia y experimentos.
+      - roadmap: prioridad, primer incremento y schema por área.
+    requires:
+      - context
+
+  - id: triage
+    generates: proposal.md
+    description: Motivo, alcance, significancia, ruta y plan de artefactos
+    template: triage.md
+    instruction: |
+      Clasifica antes de diseñar.
+
+      - Why: problema y por qué ahora. What Changes: dentro y fuera del alcance.
+      - Classification: tipo, áreas, tamaño, riesgo y reversibilidad.
+      - Significance: ¿altera 1) la responsabilidad de un contenedor o componente; 2) un
+        contrato publicado; 3) el dueño, el modelo o el almacén de un dato; 4) la tecnología,
+        sin ADR; 5) un NFR publicado; 6) un límite de confianza o la identidad; 7) un ADR
+        aceptado? Un solo «yes» la hace significativa.
+      - Route:
+        - Not significant: recomienda el schema de implementación, detente y avisa.
+        - Isolated decision: solo se requiere lo que la decisión toca.
+        - Full: sistema nuevo o cambio mayor.
+      - Artifact plan: Required o N/A, con motivo, para domain, strategy, c4, clients, data,
+        contracts, infrastructure, crosscutting, risks y roadmap. En la ruta Full todos son
+        Required salvo motivo contundente. Los demás siempre lo son.
+      - Stakeholders: afectados y responsable de la decisión.
+    requires:
+      - context
+      - grill-me
+
+  - id: requirements
+    generates: requirements.md
+    description: Requisitos funcionales, atributos de calidad medibles, restricciones y supuestos
+    template: requirements.md
+    instruction: |
+      Lo que la arquitectura debe satisfacer. Línea base: docs/architecture/requirements.md.
+
+      - FR-n: caso de uso breve, criterios de aceptación y capacidad de openspec/specs.
+      - NFR-n: escenario con fuente, estímulo, entorno, elemento, respuesta y medida con
+        número. Recorre rendimiento, fiabilidad, seguridad, accesibilidad, compatibilidad,
+        mantenibilidad, portabilidad, costo y normativa; incluye solo las que apliquen.
+      - Priority: importancia y dificultad (H/M/L) de cada NFR. Las H deciden la
+        arquitectura.
+      - CON-n: restricción técnica, legal, de presupuesto, equipo, plazo o plataforma, con su
+        fuente.
+      - ASM-n: supuesto, validado o no, y qué cambia si es falso.
+
+      Un requisito sin forma de comprobarlo es una pregunta.
+    requires:
+      - triage
+
+  - id: domain
+    generates: domain.md
+    description: Lenguaje, contextos delimitados, invariantes y eventos
+    template: domain.md
+    instruction: |
+      Modelo estratégico ligero. Línea base: docs/architecture/domain.md. Si está
+      la skill `domain-modeling`, úsala con el formato de glosario de su referencia.
+
+      - Language: solo términos nuevos o cambiados.
+      - Bounded contexts: responsabilidad y datos que posee cada uno.
+      - Context map: diagrama Mermaid con el tipo de relación.
+      - Aggregates: los principales y la invariante que protegen.
+      - Domain events: los que cruzan contextos, con productor y consumidores.
+    requires:
+      - requirements
+
+  - id: strategy
+    generates: strategy.md
+    description: Alternativas, compromisos y estrategia elegida
+    template: strategy.md
+    instruction: |
+      Línea base: docs/architecture/strategy.md. Puedes delegar la comparación en el agente
+      `software-architect` y la investigación externa en `technical-researcher`, si están.
+
+      - Candidates: dos o tres estilos que encajen con el dominio, incluido el más simple.
+      - Trade-offs: cada candidato frente a cada NFR de importancia H.
+      - Choice: elección, motivo y qué haría cambiarla. Las descartadas, con su motivo.
+      - Build or buy: por cada pieza relevante.
+      - Technology: dirección por área. Parte de lo que ya usa el proyecto y el equipo.
+      - Ownership: responsable de cada contenedor o área.
+      - ADR list: decisiones difíciles de revertir, sorprendentes sin contexto y con
+        alternativas reales. Si falta una condición, no es un ADR.
+
+      Si es N/A, conserva la lista de ADR.
+    requires:
+      - requirements
+      - domain
+
+  - id: adrs
+    generates: "adrs/*.md"
+    description: Un registro por decisión significativa
+    template: adr.md
+    instruction: |
+      Un archivo por decisión de «ADR list»: `adrs/NNN-kebab-title.md`, con el siguiente
+      número libre.
+
+      - Status: Proposed. Pasa a Accepted cuando review.md aprueba.
+      - Context: fuerzas en juego, con identificadores de requisitos.
+      - Options: al menos dos, con ventajas y desventajas reales.
+      - Decision: opción y motivo.
+      - Consequences: buenas, malas y qué obliga a hacer.
+      - Supersedes: el ADR que reemplaza, si lo hay.
+
+      Las fases siguientes añaden aquí los ADR que descubran.
+    requires:
+      - strategy
+
+  - id: c4
+    generates: c4.md
+    description: Contexto, contenedores, componentes, despliegue y flujo crítico
+    template: c4.md
+    instruction: |
+      Modelo C4 con diagramas Mermaid. Línea base: docs/architecture/c4.md.
+
+      - Context: sistema, usuarios y sistemas externos.
+      - Containers: tecnología, responsabilidad, contexto delimitado y schema de
+        implementación, o none.
+      - Components: solo de los contenedores que cambian, con la unidad modular natural de
+        su stack.
+      - Deployment: dónde se ejecuta cada contenedor.
+      - Dynamic: el flujo más crítico, de extremo a extremo, con su camino de fallo.
+
+      Cada elemento corresponde a un contexto de domain.md y respeta los ADR. Bajo cada
+      diagrama, una línea por elemento con su responsabilidad.
+    requires:
+      - adrs
+
+  - id: clients
+    generates: clients.md
+    description: Arquitectura de cada cliente, sea web, móvil, escritorio o línea de comandos
+    template: clients.md
+    instruction: |
+      Una sección por cliente que se crea o cambia. Línea base:
+      docs/architecture/clients.md. Carga la skill del framework elegido, si existe.
+
+      Decide y justifica con identificadores: plataformas, modo de render o ejecución,
+      módulos y navegación, estado y modo sin conexión, contratos que consume y cómo,
+      sistema de diseño, nivel de accesibilidad y cómo se comprueba, idiomas, presupuesto de
+      rendimiento y seguridad en el cliente. En una línea de comandos: comandos, salida para
+      personas y para máquinas, y códigos de salida.
+
+      Lo que los clientes necesitan da forma a contracts.md.
+    requires:
+      - c4
+
+  - id: data
+    generates: data.md
+    description: Modelo, propiedad, consistencia, ciclo de vida y migraciones
+    template: data.md
+    instruction: |
+      Línea base: docs/architecture/data.md. Puedes delegar en el agente
+      `database-engineer`, si está.
+
+      - Model: diagrama entidad-relación por contexto.
+      - Ownership: un solo contenedor escribe cada entidad. Los demás la leen por contrato,
+        nunca de su almacén.
+      - Storage: tipo por contenedor y motivo.
+      - Consistency: límites de transacción y sincronización entre contextos.
+      - Access: lecturas y escrituras principales, volumen, crecimiento e índices.
+      - Tenancy y analytics, si aplican.
+      - Lifecycle: retención, borrado, respaldo, RPO y RTO.
+      - Sensitive data: clasificación y protección por campo.
+      - Migrations: herramienta, pasos compatibles, reversión y carga desde sistemas previos.
+    requires:
+      - domain
+      - c4
+
+  - id: contracts
+    generates: contracts.md
+    description: Interfaces entre contenedores y con sistemas externos
+    template: contracts.md
+    instruction: |
+      Línea base: docs/contracts/.
+
+      - Interfaces: proveedor, consumidores, estilo, versión y compatibilidad.
+      - Schemas: la forma exacta va en `schemas/`, en el formato estándar de su estilo, por
+        ejemplo OpenAPI, AsyncAPI, GraphQL, Protocol Buffers o JSON Schema. Para una
+        biblioteca o una línea de comandos, firmas o uso.
+      - Security: autenticación, autorización por operación y límites de uso.
+      - Data exposed: campos y entidad dueña. Nunca el esquema de almacenamiento.
+      - Errors: un modelo común.
+      - Failure: tiempo límite, reintento e idempotencia de cada interfaz.
+
+      Un contrato publicado solo se cambia con otro cambio de architect.
+    requires:
+      - clients
+      - data
+
+  - id: infrastructure
+    generates: infrastructure.md
+    description: Entornos, plataforma, capacidad, recuperación, SLO, costo y entrega
+    template: infrastructure.md
+    instruction: |
+      Línea base: docs/architecture/infrastructure.md. Puedes delegar en el agente
+      `devops-engineer`, si está.
+
+      - Environments y en qué se diferencian de producción.
+      - Platform por contenedor, administrada o propia, con su ADR.
+      - Infrastructure as code: herramienta y ubicación.
+      - Network: exposición, cifrado, segmentación y salidas.
+      - Capacity: escalado y límites, derivados de los NFR.
+      - Recovery: RPO, RTO, respaldo y prueba de restauración.
+      - SLO: indicador, objetivo y margen de error de los flujos críticos.
+      - Cost: estimación mensual por entorno, supuestos y qué la dispara.
+      - Delivery: estrategia de despliegue, señal para revertir y reversión.
+    requires:
+      - c4
+      - data
+
+  - id: crosscutting
+    generates: crosscutting.md
+    description: Reglas que cumple todo contenedor
+    template: crosscutting.md
+    instruction: |
+      Línea base: docs/architecture/crosscutting.md. Cada regla cita el requisito que
+      satisface. Puedes delegar el modelo de amenazas en el agente `security-auditor`,
+      si está.
+
+      - Threats: STRIDE por límite de confianza, con mitigación.
+      - Identity: autenticación, modelo de permisos y sesiones.
+      - Privacy: datos personales, consentimiento y auditoría.
+      - Observability: registros, métricas, trazas y correlación.
+      - Resilience: tiempos límite, reintentos, idempotencia y modos de fallo.
+      - Configuration y secretos.
+      - Performance budgets de extremo a extremo.
+      - Supply chain: licencias, vulnerabilidades y versiones fijadas.
+      - Quality gates: etapas de integración continua y compuertas por área.
+      - Testing: qué cubre cada nivel y dónde.
+      - Documentation: qué se documenta y dónde vive.
+    requires:
+      - c4
+
+  - id: risks
+    generates: risks.md
+    description: Riesgos, experimentos, deuda aceptada y comprobaciones automáticas
+    template: risks.md
+    instruction: |
+      Línea base: docs/architecture/risks.md.
+
+      - RSK-n: riesgo, probabilidad, impacto, mitigación y responsable.
+      - EXP-n: pregunta que un experimento debe responder antes de implementar, tope y
+        criterio de salida. Se ejecuta con el schema spike.
+      - Accepted debt: motivo y qué obliga a pagarla.
+      - Fitness functions: comprobaciones automáticas que mantienen la arquitectura:
+        dependencias entre módulos, presupuestos, contratos, seguridad y accesibilidad. Cada
+        una dice qué protege, dónde se ejecuta y qué cambio la crea.
+
+      Todo NFR de importancia H tiene una comprobación, una prueba o un SLO.
+    requires:
+      - crosscutting
+      - infrastructure
+
+  - id: roadmap
+    generates: roadmap.md
+    description: Entrega en incrementos verticales, con sus cambios de implementación
+    template: roadmap.md
+    instruction: |
+      Línea base: docs/architecture/roadmap.md; continúa su orden.
+
+      - En un sistema nuevo, el incremento 0 es el camino más delgado de extremo a extremo,
+        con integración continua, compuertas, primeras comprobaciones y despliegue.
+      - Cada incremento: nombre en kebab-case, objetivo, FR y NFR, ADR, contratos,
+        componentes, capacidades, dependencias, experimentos previos y definición de
+        terminado.
+      - Implementation changes: uno por área que toca, con un schema de context.md. Se llama
+        como el incremento, o `<increment>-<area>` si hay varios.
+      - Orden: por dependencia y riesgo, lo más incierto primero. El proveedor de un contrato
+        va antes que sus consumidores, o ambos a la vez contra el esquema publicado.
+    requires:
+      - contracts
+      - risks
+
+  - id: review
+    generates: review.md
+    description: Revisión independiente con trazabilidad y veredicto
+    template: review.md
+    instruction: |
+      Relee cada artefacto desde disco. Delega la revisión en otro agente, sin el historial:
+      `software-architect`, si está. Si no hay agentes, dilo en review.md. Aquí no se diseña.
+
+      Es un hallazgo:
+      - Un FR o NFR sin decisión, componente, contrato o incremento que lo cubra.
+      - Un NFR de importancia H sin comprobación, o sin el enfoque que lo satisface.
+      - Una respuesta de grill-me.md ignorada o contradicha.
+      - Dos artefactos que se contradicen, o un ADR que nadie aplica.
+      - Un cambio sobre la línea base sin marca, o un identificador repetido.
+      - Un N/A cuyo motivo ya no vale.
+      - Un riesgo que no está en risks.md.
+      - Una brecha de context.md sin resolver ni aceptar.
+
+      Para cada NFR de importancia H, anota de qué decisión depende, a qué otro atributo
+      perjudica y qué podría impedirlo.
+
+      Verdict:
+      - CHANGES REQUESTED: lista los cambios. Corrige los artefactos y repite la revisión,
+        tres vueltas como máximo; después, pregunta.
+      - APPROVED: sin hallazgos graves. Pasa los ADR a Accepted.
+    requires:
+      - roadmap
+
+  - id: publish
+    generates: tasks.md
+    description: Tareas para publicar la arquitectura y abrir los cambios de implementación
+    template: tasks.md
+    instruction: |
+      Solo si review.md dice APPROVED. Casillas `- [ ] X.Y <descripción>`, cada una con su
+      comprobación.
+
+      1. ADRs: copia adrs/ a docs/adr/. Si un número existe, renumera y corrige las
+         referencias antes. Marca los reemplazados.
+      2. Living documents: integra cada artefacto en docs/architecture/<id>.md. Si existe,
+         aplica solo lo marcado y conserva el resto. Quita las marcas y añade una línea al
+         historial con el cambio y la fecha. Omite los N/A.
+      3. Contracts: contracts.md y schemas/ en docs/contracts/, con la misma regla.
+      4. Feedback: marca como Resolved, con este cambio, lo que se atendió.
+      5. Handoff: por cada cambio de la hoja de ruta con schema,
+         `openspec new change <name> --schema <schema>` y su context.md, con la plantilla de
+         ese schema: incremento, ADR, componentes, datos, contratos, NFR y cambios hermanos,
+         todo por ruta. Sin schema: estado Blocked en la hoja de ruta y aviso.
+      6. Verify: cada archivo publicado existe y `openspec list` muestra cada cambio.
+    requires:
+      - review
+
+apply:
+  requires: [publish]
+  tracks: tasks.md
+  instruction: |
+    Publica en orden. Aquí no se escribe código de producto.
+
+    - Marca una tarea solo tras ver el resultado que la demuestra, con
+      `verification-before-completion` si está.
+    - Antes de sobrescribir un documento publicado, muestra qué cambia.
+    - Al terminar, di qué cambios de implementación quedaron abiertos y en qué orden
+      continuarlos.

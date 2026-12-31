@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# insta (snapshots pendientes de revisar)
+*.pending-snap
+*.snap.new
+
+# Claude Code: archivos personales
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Hydor (cuando se use sobre este mismo repo)
+hydor.local.toml
+.hydor/
+
+# Diagramas generados localmente
+docs/architecture/diagramas/*.html
+docs/architecture/diagramas/*.finalize-summary.json
+
+# Recibos de verificación de archify (se regeneran con `finalize`)
+diagramas/*.finalize.json
+diagramas/*.finalize-summary.json
+diagramas/*.browser-check.json
+diagramas/*.delivery.json
+.archify/

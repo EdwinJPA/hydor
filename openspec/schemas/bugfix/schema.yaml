@@ -1,0 +1,77 @@
+name: bugfix
+version: 1
+description: Corrige un fallo a partir de su reproducción y su causa raíz demostrada
+
+artifacts:
+  - id: diagnosis
+    generates: proposal.md
+    description: Síntoma, reproducción, causa raíz con evidencia y corrección elegida
+    template: diagnosis.md
+    instruction: |
+      Invoca la skill `systematic-debugging`, si está. Aquí se diagnostica; no se corrige. El
+      archivo es proposal.md, no diagnosis.md.
+
+      1. Pide solo lo que falte: qué pasa, qué se esperaba, desde cuándo, dónde y a quién
+         afecta.
+      2. Reproduce el fallo con un comando o unos pasos exactos. Si no puedes, reúne datos
+         y dilo: sin reproducción ni evidencia equivalente no se sigue.
+      3. Encuentra la causa y demuéstrala con archivo, línea y dato. Si la búsqueda es
+         amplia, delega en el agente `debugger`, si está, sin permitirle corregir.
+      4. Busca el mismo patrón en otros sitios.
+      5. Compara al menos dos correcciones. Elige la que actúa en el origen con menos
+         riesgo. Si es urgente, separa la contención de la corrección.
+
+      - Why y What Changes son literales: el CLI los lee.
+      - Decisions: las que resolviste con el usuario, y si otro agente revisa el diff al
+        terminar.
+      - Gates: comandos reales del proyecto, comprobados.
+      - Specs: si el comportamiento correcto no está especificado o la especificación era
+        errónea, declara la capacidad. Si ya estaba bien, pon `skip_specs: true` en
+        .openspec.yaml.
+      - Si la causa exige cambiar un contrato, el dueño de un dato o un ADR, detente y
+        propón el schema architect.
+    requires: []
+
+  - id: specs
+    generates: "specs/**/*.md"
+    description: Comportamiento correcto, si faltaba o era erróneo
+    template: spec.md
+    instruction: |
+      Solo si diagnosis lo declara. Con `skip_specs: true` se omite.
+
+      Escribe el comportamiento correcto y un escenario que reproduzca el fallo. Usa
+      `## ADDED Requirements` si faltaba, o `## MODIFIED Requirements` con el requisito
+      completo y el mismo encabezado si era erróneo. `## Purpose` solo en una capacidad
+      nueva. Cada requisito lleva SHALL o MUST y un `#### Scenario:` con `- **WHEN**` y
+      `- **THEN**`.
+    requires:
+      - diagnosis
+
+  - id: tasks
+    generates: tasks.md
+    description: Prueba de regresión, corrección y validación
+    template: tasks.md
+    instruction: |
+      Casillas `- [ ] X.Y <descripción>` con su comprobación. La primera es siempre la prueba
+      que reproduce el fallo. Una tarea por cada sitio con el mismo patrón que se decidió
+      corregir. Sin mejoras ajenas al fallo.
+    requires:
+      - diagnosis
+      - specs
+
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: |
+    1. Escribe la prueba de regresión y comprueba que falla por la causa diagnosticada. Si
+       falla por otra, vuelve al diagnóstico.
+    2. Corrige en el origen, con el cambio mínimo y la skill del stack.
+    3. Comprueba que la prueba pasa, que sin la corrección vuelve a fallar y que el síntoma
+       original no ocurre.
+    4. Compuertas completas. Revisión del diff frente a la especificación y a los estándares del
+       repositorio por otro agente, `code-reviewer` si está, cuando el usuario lo aprobó. Si
+       no, revisa tú y dilo en verification.md.
+    5. Corrige lo grave y repite desde el paso 3, tres vueltas como máximo. Tres
+       correcciones fallidas indican un problema de diseño: detente y pregunta.
+    6. Retira la instrumentación y escribe verification.md: reproducción antes y después,
+       comandos y resultado.

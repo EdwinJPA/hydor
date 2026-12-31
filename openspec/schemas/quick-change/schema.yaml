@@ -1,0 +1,78 @@
+name: quick-change
+version: 1
+description: Cambio pequeño y reversible en una zona conocida del código, sin decisiones de arquitectura
+
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Motivo, alcance, compuertas y criterios de aceptación en una página
+    template: proposal.md
+    instruction: |
+      Una página como máximo.
+
+      Comprueba primero que encaja. Todo debe ser cierto:
+      - Toca una sola zona y se revierte con un commit.
+      - No cambia contratos publicados, dueño de datos, límites de seguridad ni ADR.
+      - No añade dependencias ni migraciones.
+      - Quedan como mucho dos decisiones por tomar.
+      Si algo falla, detente y propón el schema coder, o architect si es significativo.
+
+      - Why y What Changes: problema, cambio y lo que queda fuera.
+      - Context: archivos que toca, skill del stack y comandos reales de formato, linter,
+        tipos y pruebas, comprobados en el manifiesto o en la integración continua.
+      - Decisions: las que resolviste con el usuario, y si otro agente revisa el diff al
+        terminar.
+      - Acceptance: resultados observables, incluidos un límite y un error.
+      - Capabilities: la que cambia. Mira `openspec list --specs`. Si no cambia ningún
+        comportamiento especificado, pon `skip_specs: true` en .openspec.yaml y dilo.
+    requires: []
+
+  - id: specs
+    generates: "specs/**/*.md"
+    description: Requisitos y escenarios que cambian
+    template: spec.md
+    instruction: |
+      Un archivo por capacidad, en `specs/<capability-path>/spec.md`. Con `skip_specs: true`
+      se omite.
+
+      - `## ADDED Requirements` para lo nuevo. `## MODIFIED Requirements` con el requisito
+        completo y el mismo encabezado. `## REMOVED Requirements` con `**Reason**` y
+        `**Migration**`.
+      - `## Purpose` solo en una capacidad nueva, con 50 caracteres o más.
+      - `### Requirement: <name>`, descripción con SHALL o MUST y al menos un
+        `#### Scenario: <name>` con `- **WHEN**` y `- **THEN**`.
+      - Comportamiento observable, sin detalles de implementación.
+    requires:
+      - proposal
+
+  - id: tasks
+    generates: tasks.md
+    description: Tareas con prueba previa y validación
+    template: tasks.md
+    instruction: |
+      Entre tres y ocho casillas `- [ ] X.Y <descripción>`, cada una con su comprobación. La
+      prueba que falla, antes que el código. Copia el grupo de validación de la plantilla,
+      sin partirlo ni añadirle casillas. Si salen más, el cambio no es pequeño: propón el
+      schema coder.
+    requires:
+      - proposal
+      - specs
+
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: |
+    Carga, si están, `ponytail` y la skill del stack. Trabaja en una rama.
+
+    1. Prueba que falla, con `tdd` si está, y código mínimo.
+    2. Compuertas de proposal.md en verde. Si algo falla, demuestra la causa antes de
+       corregir, con `systematic-debugging` si está.
+    3. Revisión del diff completo por otro agente, `code-reviewer` si está, cuando el usuario
+       lo aprobó. Si no, revisa tú y dilo en verification.md.
+    4. Corrige lo grave y repite desde el paso 2, dos vueltas como máximo. Después,
+       pregunta.
+    5. Escribe verification.md: criterio, comando o acción y resultado. Después marca todas
+       las casillas de tasks.md.
+
+    Si aparece una decisión de arquitectura, una dependencia nueva o una migración,
+    detente: el cambio necesita otro schema.
