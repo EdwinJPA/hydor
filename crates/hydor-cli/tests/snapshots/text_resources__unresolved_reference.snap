@@ -1,0 +1,11 @@
+---
+source: crates/hydor-cli/tests/text_resources.rs
+expression: run.stderr
+---
+error: no existe ningún recurso de tipo `skill` llamado `revew`
+  ┌─ ../pack/agents/revisor.md:3:10
+  │
+3 │ skills: [revew]
+  │          ^
+  │
+  = ayuda: ¿querías decir `p:skill/review`?

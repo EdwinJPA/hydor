@@ -52,3 +52,18 @@ fn wraps_usage_error() {
         assert_eq!(run.stderr, "", "{args:?}");
     }
 }
+
+#[test]
+fn hidden_characters_are_escaped() {
+    let sandbox = Sandbox::new();
+    let text = "---\ndescription: \"a\\u202Eb\\u009Bc\\U000E0041\"\n---\n";
+    sandbox.write("pack/skills/review/SKILL.md", text);
+    let run = sandbox.run(&["plan", "--json"]);
+    assert!(
+        run.stdout.contains(r"a\u202eb\u009bc\udb40\udc41"),
+        "{}",
+        run.stdout
+    );
+    let description = &run.json()["data"]["targets"][0]["changes"][0]["description"];
+    assert_eq!(description, "a\u{202e}b\u{9b}c\u{e0041}");
+}

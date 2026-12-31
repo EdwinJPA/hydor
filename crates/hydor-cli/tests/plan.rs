@@ -1,4 +1,5 @@
 //! `hydor plan` from the command line.
+#![allow(clippy::unwrap_used, reason = "test helpers may panic")]
 
 mod support;
 
@@ -133,4 +134,32 @@ fn escapes_control_characters_from_packs() {
     let run = sandbox.run(&["plan"]);
     assert!(!run.stderr.contains('\u{1b}'));
     assert!(run.stderr.contains("\\u{1b}[2Jmal"), "{}", run.stderr);
+}
+
+#[test]
+fn many_errors_are_summarized() {
+    let sandbox = Sandbox::new();
+    let keys: String = (0..500).map(|key| format!("k{key}: 1\n")).collect();
+    sandbox.write(
+        "pack/skills/review/SKILL.md",
+        format!("---\ndescription: x\n{keys}---\n"),
+    );
+    let run = sandbox.run(&["plan"]);
+    assert!(run.stderr.contains("…y 450 más"), "{}", run.stderr);
+    assert_eq!(sandbox.run(&["plan", "--json"]).codes().len(), 500);
+}
+
+#[test]
+fn linked_manifest_is_not_shown() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.path("project/hydor.toml");
+    std::fs::remove_file(&project).unwrap();
+    sandbox.write("secret.env", "API_KEY=abc123\n");
+    support::link_file(&sandbox.path("secret.env"), &project);
+    let run = sandbox.run(&["plan", "--json"]);
+    assert_eq!(
+        (run.code, run.codes()),
+        (1, vec!["fs.blocked_path".to_owned()])
+    );
+    assert!(!sandbox.run(&["plan"]).stderr.contains("abc123"));
 }
