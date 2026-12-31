@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 const ATTEMPTS: u32 = 5;
-pub(crate) const PAUSE: Duration = Duration::from_millis(100);
+const PAUSE: Duration = Duration::from_millis(100);
 
 /// Writes a new file next to its destination, with the permissions that it will have. If it fails,
 /// it leaves nothing behind.
@@ -61,7 +61,13 @@ pub(crate) fn replace(path: &Path, temp: &Path, text: &str) -> io::Result<()> {
 /// Whether another program, such as an antivirus, may be holding the file for a moment. Windows
 /// says that access is denied, or that the file or a part of it is in use.
 pub(crate) fn is_busy(error: &io::Error) -> bool {
-    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+    cfg!(windows) && (is_denied(error) || matches!(error.raw_os_error(), Some(32 | 33)))
+}
+
+/// Whether the system says that access is denied. Windows also says it of a file that somebody is
+/// deleting.
+pub(crate) fn is_denied(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
 }
 
 fn retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {

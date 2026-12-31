@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 use std::thread;
+use std::time::Duration;
 
 use hydor_core::diagnostic::{Code, Diagnostic};
 
@@ -78,19 +79,28 @@ pub(crate) fn write_error(path: &str, error: &io::Error) -> Diagnostic {
 
 /// Checks that the folder of Hydor does not lead out of the project.
 pub(crate) fn check_folder(root: &Path) -> Result<(), Diagnostic> {
-    let is_folder = match fs::symlink_metadata(root.join(FOLDER)) {
-        Ok(metadata) => metadata.is_dir(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(error) => return Err(write_error(FOLDER, &error)),
-    };
+    let is_folder = is_folder_or_nothing(root).map_err(|error| write_error(FOLDER, &error))?;
     if is_folder {
-        return Ok(());
+        Ok(())
+    } else {
+        Err(not_a_folder())
     }
-    Err(Diagnostic::error(
+}
+
+fn not_a_folder() -> Diagnostic {
+    Diagnostic::error(
         BLOCKED_PATH,
         format!("`{FOLDER}` no es una carpeta del proyecto"),
         "bórralo y repite la orden",
-    ))
+    )
+}
+
+fn is_folder_or_nothing(root: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(root.join(FOLDER)) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 /// Exclusive right to change a project. The system releases it if the process dies.
@@ -115,14 +125,21 @@ impl ProjectLock {
         };
         let mut failure = locked();
         for _ in 0..ATTEMPTS {
-            check_folder(root)?;
+            let folder = is_folder_or_nothing(root);
+            if matches!(folder, Ok(false)) {
+                return Err(not_a_folder());
+            }
             check_links(root, SYNC_FILE)?;
-            let file = match open(root) {
+            let file = match folder.and_then(|_| open(root)) {
                 Ok(file) => file,
                 Err(error) if was_removed(&error) => continue,
                 Err(error) if atomic::is_busy(&error) => {
-                    failure = write_error(SYNC_FILE, &error);
-                    thread::sleep(atomic::PAUSE);
+                    failure = if atomic::is_denied(&error) {
+                        write_error(SYNC_FILE, &error)
+                    } else {
+                        locked()
+                    };
+                    thread::sleep(PAUSE);
                     continue;
                 }
                 Err(error) => return Err(write_error(SYNC_FILE, &error)),
@@ -173,7 +190,9 @@ fn was_removed(error: &io::Error) -> bool {
 }
 
 /// Times that a run tries to take the lock while others delete it.
-const ATTEMPTS: u32 = 5;
+const ATTEMPTS: u32 = 20;
+/// Time between two of them.
+const PAUSE: Duration = Duration::from_millis(20);
 
 fn open(root: &Path) -> io::Result<File> {
     fs::create_dir_all(root.join(FOLDER))?;
