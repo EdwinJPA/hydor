@@ -383,6 +383,11 @@ impl FieldHasher {
         self.0.update(bytes);
     }
 
+    /// Adds a byte that says what comes next.
+    pub fn byte(&mut self, byte: u8) {
+        self.0.update([byte]);
+    }
+
     /// Ends the hash.
     pub fn finish(self) -> ContentHash {
         ContentHash(self.0.finalize().into())

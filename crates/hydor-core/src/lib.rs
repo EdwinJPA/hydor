@@ -13,3 +13,4 @@ pub mod reconcile;
 pub mod select;
 pub mod state;
 pub mod target;
+pub mod trust;

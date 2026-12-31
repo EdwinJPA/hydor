@@ -57,6 +57,9 @@ target.claude.unknown_extension_field
 target.claude.unknown_option
 target.claude.unsupported_field
 target.destination_collision
+trust.changed
+trust.required
+trust.store_invalid
 validate.ambiguous_ref
 validate.duplicate_name
 validate.unresolved_ref
