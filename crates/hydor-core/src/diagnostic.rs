@@ -78,6 +78,8 @@ pub struct Diagnostic {
     pub resource: Option<Box<ResourceId>>,
     /// Where it comes from.
     pub location: Option<Location>,
+    /// Whether the text at that position could be a secret, and must not be shown.
+    pub hides_source: bool,
 }
 
 impl Diagnostic {
@@ -104,6 +106,7 @@ impl Diagnostic {
             help,
             resource: None,
             location: None,
+            hides_source: false,
         }
     }
 
@@ -111,6 +114,13 @@ impl Diagnostic {
     #[must_use]
     pub fn with_resource(mut self, resource: ResourceId) -> Self {
         self.resource = Some(Box::new(resource));
+        self
+    }
+
+    /// Keeps the text at its position from being shown.
+    #[must_use]
+    pub fn hiding_source(mut self) -> Self {
+        self.hides_source = true;
         self
     }
 
@@ -174,6 +184,13 @@ pub struct Checked<T> {
 pub struct Findings(Vec<Diagnostic>);
 
 impl Findings {
+    /// Keeps the text that any of them points to from being shown.
+    pub(crate) fn hide_sources(&mut self) {
+        self.0
+            .iter_mut()
+            .for_each(|found| found.hides_source = true);
+    }
+
     /// Adds a diagnostic.
     pub fn push(&mut self, diagnostic: Diagnostic) {
         self.0.push(diagnostic);

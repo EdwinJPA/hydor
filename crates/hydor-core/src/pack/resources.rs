@@ -19,65 +19,95 @@ pub(super) struct Reader<'a> {
 }
 
 /// A resource while it is being read.
-struct Draft<'a> {
-    id: &'a ResourceId,
-    file: String,
-    fields: Fields<'a>,
-    body: String,
-    body_location: Location,
+pub(super) struct Draft<'a> {
+    pub(super) id: &'a ResourceId,
+    pub(super) file: String,
+    pub(super) fields: Fields<'a>,
+    pub(super) body: String,
+    pub(super) body_location: Location,
 }
 
-type Files<'a> = Vec<(RelPath, &'a Vec<u8>)>;
+pub(super) type Files<'a> = Vec<(RelPath, &'a Vec<u8>)>;
 
 impl Reader<'_> {
     pub(super) fn rules(&self, findings: &mut Findings) -> Vec<Rule> {
-        self.single_files(ResourceKind::Rule, "rules", findings, |draft, own| {
-            let paths = draft.fields.get("paths");
-            let paths = paths.map(|entry| read_globs(entry, own));
-            Some(Rule {
-                paths: paths.unwrap_or_default(),
-                body: draft.body.clone(),
-                meta: draft.meta(None, own),
-            })
-        })
+        let known = &["name", "description", "paths", "extensions"];
+        self.single_files(
+            ResourceKind::Rule,
+            "rules",
+            known,
+            findings,
+            |draft, own| {
+                let paths = draft.fields.get("paths");
+                let paths = paths.map(|entry| read_globs(entry, own));
+                Some(Rule {
+                    paths: paths.unwrap_or_default(),
+                    body: draft.body.clone(),
+                    meta: draft.meta(None, own),
+                })
+            },
+        )
     }
 
     pub(super) fn commands(&self, findings: &mut Findings) -> Vec<Command> {
-        self.single_files(ResourceKind::Command, "commands", findings, |draft, own| {
-            let hint = draft.fields.get("argument_hint");
-            let hint = hint.and_then(|entry| own.keep(entry.text(&CODES)));
-            Some(Command {
-                argument_hint: hint.map(str::to_owned),
-                body: draft.body.clone(),
-                body_location: draft.body_location.clone(),
-                meta: draft.meta(None, own),
-            })
-        })
+        let known = &["name", "description", "argument_hint", "extensions"];
+        self.single_files(
+            ResourceKind::Command,
+            "commands",
+            known,
+            findings,
+            |draft, own| {
+                let hint = draft.fields.get("argument_hint");
+                let hint = hint.and_then(|entry| own.keep(entry.text(&CODES)));
+                Some(Command {
+                    argument_hint: hint.map(str::to_owned),
+                    body: draft.body.clone(),
+                    body_location: draft.body_location.clone(),
+                    meta: draft.meta(None, own),
+                })
+            },
+        )
     }
 
     pub(super) fn agents(&self, findings: &mut Findings) -> Vec<Agent<RawRef>> {
-        self.single_files(ResourceKind::Agent, "agents", findings, |draft, own| {
-            let model = draft.fields.get("model");
-            let model = model.and_then(|entry| own.keep(entry.text(&CODES)));
-            let skills = draft.references("skills", own);
-            let description = draft.required_description(own);
-            if draft.body.trim().is_empty() {
-                own.push(
-                    Diagnostic::error(
-                        EMPTY_BODY,
-                        "el agent no tiene instrucciones",
-                        "escribe su prompt debajo del frontmatter",
-                    )
-                    .at(draft.body_location.clone()),
-                );
-            }
-            Some(Agent {
-                model: model.map(str::to_owned),
-                skills,
-                prompt: draft.body.clone(),
-                meta: draft.meta(description, own),
-            })
-        })
+        let known = &[
+            "name",
+            "description",
+            "model",
+            "skills",
+            "mcp_servers",
+            "extensions",
+        ];
+        self.single_files(
+            ResourceKind::Agent,
+            "agents",
+            known,
+            findings,
+            |draft, own| {
+                let model = draft.fields.get("model");
+                let model = model.and_then(|entry| own.keep(entry.text(&CODES)));
+                let skills = draft.references("skills", own);
+                let mcp_servers = draft.references("mcp_servers", own);
+                let description = draft.required_description(own);
+                if draft.body.trim().is_empty() {
+                    own.push(
+                        Diagnostic::error(
+                            EMPTY_BODY,
+                            "el agent no tiene instrucciones",
+                            "escribe su prompt debajo del frontmatter",
+                        )
+                        .at(draft.body_location.clone()),
+                    );
+                }
+                Some(Agent {
+                    model: model.map(str::to_owned),
+                    skills,
+                    mcp_servers,
+                    prompt: draft.body.clone(),
+                    meta: draft.meta(description, own),
+                })
+            },
+        )
     }
 
     pub(super) fn skills(&self, findings: &mut Findings) -> Vec<Skill> {
@@ -133,7 +163,10 @@ impl Reader<'_> {
     }
 
     /// Files under a folder: whole path, path inside the folder and content.
-    fn inside(&self, folder: &'static str) -> impl Iterator<Item = (&str, &str, &Vec<u8>)> {
+    pub(super) fn inside(
+        &self,
+        folder: &'static str,
+    ) -> impl Iterator<Item = (&str, &str, &Vec<u8>)> {
         self.tree.files.iter().filter_map(move |(path, bytes)| {
             let inside = path.as_str().strip_prefix(folder)?.strip_prefix('/')?;
             Some((path.as_str(), inside, bytes))
@@ -145,15 +178,10 @@ impl Reader<'_> {
         &self,
         kind: ResourceKind,
         folder: &'static str,
+        known: &[&str],
         findings: &mut Findings,
         read: impl Fn(Draft<'_>, &mut Findings) -> Option<T>,
     ) -> Vec<T> {
-        let known: &[&str] = match kind {
-            ResourceKind::Rule => &["name", "description", "paths", "extensions"],
-            ResourceKind::Command => &["name", "description", "argument_hint", "extensions"],
-            ResourceKind::Agent => &["name", "description", "model", "skills", "extensions"],
-            ResourceKind::Skill => &[],
-        };
         let mut resources = Vec::new();
         for (path, inside, bytes) in self.inside(folder) {
             let name = inside
@@ -179,7 +207,7 @@ impl Reader<'_> {
         resources
     }
 
-    fn identify(
+    pub(super) fn identify(
         &self,
         kind: ResourceKind,
         name: &str,
@@ -236,7 +264,7 @@ impl Reader<'_> {
 }
 
 impl Draft<'_> {
-    fn meta(&self, description: Option<String>, own: &mut Findings) -> Meta {
+    pub(super) fn meta(&self, description: Option<String>, own: &mut Findings) -> Meta {
         let written = self.fields.get("description");
         let written = written.filter(|_| description.is_none());
         let written = written.and_then(|entry| own.keep(entry.text(&CODES)));
@@ -295,7 +323,7 @@ fn read_skill(draft: Draft<'_>, files: &Files<'_>, own: &mut Findings) -> Skill 
     }
 }
 
-fn check_name(entry: &Entry, id: &ResourceId) -> Result<(), Diagnostic> {
+pub(super) fn check_name(entry: &Entry, id: &ResourceId) -> Result<(), Diagnostic> {
     let text = entry.text(&CODES)?;
     if text == id.name.as_str() {
         return Ok(());
@@ -332,7 +360,7 @@ fn read_invocation(entry: &Entry, own: &mut Findings) -> Result<Invocation, Diag
 }
 
 /// Texts of a list, with their position.
-fn texts<'a>(entry: &'a Entry, own: &mut Findings) -> Vec<(&'a str, &'a Location)> {
+pub(super) fn texts<'a>(entry: &'a Entry, own: &mut Findings) -> Vec<(&'a str, &'a Location)> {
     let nodes = own.keep(entry.list(&CODES)).unwrap_or_default();
     let mut texts = Vec::new();
     for node in nodes {
@@ -383,30 +411,7 @@ fn read_extensions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnostic::{Checked, Diagnostics};
-    use crate::pack::{ParsedPack, parse_pack};
-
-    fn parse(files: &[(&str, &str)]) -> Result<Checked<ParsedPack>, Diagnostics> {
-        let manifest = (
-            "hydor-pack.toml",
-            "schema_version = 1\n[pack]\nname = \"p\"\n",
-        );
-        let files = [manifest].into_iter().chain(files.iter().copied());
-        let files = files.map(|(path, text)| (RelPath::parse(path).unwrap(), text.into()));
-        parse_pack(
-            &Name::parse("p").unwrap(),
-            &PackTree::new("p", files).unwrap(),
-        )
-    }
-
-    fn found(files: &[(&str, &str)]) -> Vec<String> {
-        let errors = parse(files).unwrap_err().into_vec().into_iter();
-        let errors = errors.map(|error| {
-            let at = error.location.unwrap();
-            format!("{} {}:{}:{}", error.code, at.file, at.line, at.column)
-        });
-        errors.collect()
-    }
+    use crate::pack::testing::{found, parse};
 
     #[test]
     fn reads_rule_with_paths() {
@@ -510,11 +515,18 @@ mod tests {
     }
 
     #[test]
-    fn mcp_servers_are_not_ready_yet() {
-        let text = "---\ndescription: x\nmcp_servers: [db]\n---\nx\n";
-        assert_eq!(
-            found(&[("agents/a.md", text)]),
-            ["pack.unknown_field p/agents/a.md:3:1"]
-        );
+    fn reads_servers_of_an_agent() {
+        let text = "---\ndescription: x\nmcp_servers: [db, \"c:mcp/api\"]\n---\nhola\n";
+        let agent = parse(&[("agents/a.md", text)])
+            .unwrap()
+            .value
+            .agents
+            .remove(0);
+        let names: Vec<&str> = agent
+            .mcp_servers
+            .iter()
+            .map(|raw| raw.text.as_str())
+            .collect();
+        assert_eq!(names, ["db", "c:mcp/api"]);
     }
 }

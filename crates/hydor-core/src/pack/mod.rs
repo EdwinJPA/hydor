@@ -1,6 +1,8 @@
 //! Packs: folders of resources read from memory.
 
+mod hook;
 mod markdown;
+pub(crate) mod mcp;
 mod resources;
 
 use std::collections::BTreeMap;
@@ -8,11 +10,13 @@ use std::collections::BTreeMap;
 use crate::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings, Location};
 use crate::document::{Codes, Fields, Node, NodeValue, SourceText, check_schema_version};
 use crate::id::{ContentHash, FieldHasher, Name, RelPath, RelPathError, is_device_name};
-use crate::ir::{Agent, Command, RawRef, Rule, Skill};
+use crate::ir::{Agent, Command, Hook, McpServer, RawRef, Rule, Skill};
 use resources::Reader;
 
 /// File that makes a folder a pack.
 pub const MANIFEST_FILE: &str = "hydor-pack.toml";
+/// File of a hook that has a folder.
+const HOOK_FILE: &str = "hook.toml";
 /// Folders with resources. Everything else in a pack is ignored.
 pub const RESOURCE_FOLDERS: &[&str] = &["agents", "commands", "hooks", "mcp", "rules", "skills"];
 
@@ -79,6 +83,28 @@ pub const INVALID_GLOB: Code = Code::new("pack.invalid_glob");
 /// A resource needs a text and has none.
 pub const EMPTY_BODY: Code = Code::new("pack.empty_body");
 
+/// A hook says what to run in no way, or in two at once.
+pub const INVALID_RUN: Code = Code::new("pack.invalid_run");
+/// The time limit of a hook is not a number of seconds.
+pub const INVALID_TIMEOUT: Code = Code::new("pack.invalid_timeout");
+/// A hook names an event that does not exist.
+pub const UNKNOWN_EVENT: Code = Code::new("pack.unknown_event");
+/// A text that runs has a placeholder that does not exist.
+pub const UNKNOWN_PLACEHOLDER: Code = Code::new("pack.unknown_placeholder");
+/// A hook uses a file that its folder does not have.
+pub const MISSING_ASSET: Code = Code::new("pack.missing_asset");
+/// A file and a folder define the same resource.
+pub const DUPLICATE_RESOURCE: Code = Code::new("pack.duplicate_resource");
+
+/// A server has no transport, or two.
+pub const INVALID_TRANSPORT: Code = Code::new("pack.invalid_transport");
+/// The address of a server is not valid.
+pub const INVALID_URL: Code = Code::new("pack.invalid_url");
+/// The name of an environment variable is not valid.
+pub const INVALID_ENV_NAME: Code = Code::new("pack.invalid_env_name");
+/// A placeholder exists, but not in that field.
+pub const UNSUPPORTED_PLACEHOLDER: Code = Code::new("pack.unsupported_placeholder");
+
 /// Every code of this module.
 pub const CODES: &[Code] = &[
     MISSING_MANIFEST,
@@ -99,6 +125,16 @@ pub const CODES: &[Code] = &[
     LIMIT_EXCEEDED,
     INVALID_GLOB,
     EMPTY_BODY,
+    INVALID_RUN,
+    INVALID_TIMEOUT,
+    UNKNOWN_EVENT,
+    UNKNOWN_PLACEHOLDER,
+    MISSING_ASSET,
+    DUPLICATE_RESOURCE,
+    INVALID_TRANSPORT,
+    INVALID_URL,
+    INVALID_ENV_NAME,
+    UNSUPPORTED_PLACEHOLDER,
 ];
 
 /// Files of a pack, normalized so that every machine sees the same bytes.
@@ -134,6 +170,10 @@ pub struct ParsedPack {
     pub agents: Vec<Agent<RawRef>>,
     /// Commands, sorted by name.
     pub commands: Vec<Command>,
+    /// Hooks, sorted by name.
+    pub hooks: Vec<Hook>,
+    /// Servers, sorted by name.
+    pub mcp_servers: Vec<McpServer>,
 }
 
 impl PackTree {
@@ -155,6 +195,17 @@ impl PackTree {
             }
             let bytes = normalize(&path, bytes);
             normalized.insert(path, bytes);
+        }
+        for folder in normalized.keys().filter_map(repository) {
+            let has = |name: &str| {
+                let start = format!("{folder}/{name}/");
+                normalized
+                    .keys()
+                    .any(|path| path.as_str().starts_with(&start))
+            };
+            if has("objects") && has("refs") {
+                findings.push(reserved_name(&label, folder, "repositorio git"));
+            }
         }
         let tree = Self {
             label,
@@ -225,7 +276,10 @@ fn is_interpreted(path: &RelPath) -> bool {
     let components: Vec<&str> = path.components().collect();
     matches!(
         components.as_slice(),
-        [MANIFEST_FILE] | ["skills", _, "SKILL.md"] | ["rules" | "agents" | "commands", _]
+        [MANIFEST_FILE]
+            | ["skills", _, "SKILL.md"]
+            | ["hooks", _, HOOK_FILE]
+            | ["rules" | "agents" | "commands" | "hooks" | "mcp", _]
     )
 }
 
@@ -250,7 +304,14 @@ pub fn is_reserved(path: &str) -> bool {
 
 /// Start of the names that Claude Code reads on its own, such as `.claude-plugin`, and of the
 /// temporary files of Hydor.
-const RESERVED_STARTS: &[&str] = &[".claude", ".hydor"];
+const RESERVED_STARTS: &[&str] = &[".agents", ".claude", ".hydor"];
+
+/// Folder that would be a git repository if it also had objects and references. Its configuration
+/// can run commands as soon as somebody uses git there.
+fn repository(path: &RelPath) -> Option<&str> {
+    let (folder, name) = path.as_str().rsplit_once('/')?;
+    name.eq_ignore_ascii_case("HEAD").then_some(folder)
+}
 
 fn reserved_component(path: &RelPath) -> Option<&str> {
     let is_inside = |component: &&str| {
@@ -265,7 +326,7 @@ fn reserved_component(path: &RelPath) -> Option<&str> {
             .any(|name| component.eq_ignore_ascii_case(name))
     };
     path.components()
-        .find(is_inside)
+        .find(|component| is_inside(component) || component.eq_ignore_ascii_case(".git"))
         .or_else(|| path.components().last().filter(is_file))
 }
 
@@ -320,6 +381,8 @@ pub fn parse_pack(name: &Name, tree: &PackTree) -> Result<Checked<ParsedPack>, D
         skills: reader.skills(&mut findings),
         agents: reader.agents(&mut findings),
         commands: reader.commands(&mut findings),
+        hooks: reader.hooks(&mut findings),
+        mcp_servers: reader.mcp_servers(&mut findings),
     };
     findings.into_result(Some(pack))
 }
@@ -382,6 +445,33 @@ fn read_info(tree: &PackTree, findings: &mut Findings) -> Result<PackInfo, Diagn
         *field = Some(text.to_owned());
     }
     Ok(info)
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! Packs written as text.
+
+    use super::*;
+
+    pub(crate) fn parse(files: &[(&str, &str)]) -> Result<Checked<ParsedPack>, Diagnostics> {
+        let manifest = "schema_version = 1\n[pack]\nname = \"p\"\n";
+        let files = [(MANIFEST_FILE, manifest)]
+            .into_iter()
+            .chain(files.iter().copied());
+        let files = files.map(|(path, text)| (RelPath::parse(path).unwrap(), text.into()));
+        let tree = PackTree::new("p", files).unwrap();
+        parse_pack(&Name::parse("p").unwrap(), &tree)
+    }
+
+    /// Errors as `code file:line:column`.
+    pub(crate) fn found(files: &[(&str, &str)]) -> Vec<String> {
+        let errors = parse(files).unwrap_err().into_vec().into_iter();
+        let errors = errors.map(|error| {
+            let at = error.location.unwrap();
+            format!("{} {}:{}:{}", error.code, at.file, at.line, at.column)
+        });
+        errors.collect()
+    }
 }
 
 #[cfg(test)]
@@ -672,12 +762,33 @@ mod tests {
             ".claude-plugin/plugin.json",
             "docs/.hydor-0001.tmp",
             ".Hydor/x",
+            ".git/config",
+            "docs/.GIT",
+            ".agents/skills/x/SKILL.md",
             "docs/.Claude-Plugin/x",
         ] {
             let path = RelPath::parse(&format!("skills/review/{name}")).unwrap();
             let found = PackTree::new("p", [(path, Vec::new())]).unwrap_err();
             assert_eq!(found.as_slice()[0].code, RESERVED_NAME, "{name}");
         }
+    }
+
+    #[test]
+    fn rejects_a_git_repository_without_its_folder() {
+        let tree = |files: &[&str]| {
+            let files = files
+                .iter()
+                .map(|path| (RelPath::parse(path).unwrap(), Vec::new()));
+            PackTree::new("p", files)
+        };
+        for root in ["skills/a", "skills/a/docs"] {
+            let files = ["HEAD", "objects/x", "refs/x"].map(|file| format!("{root}/{file}"));
+            let files: Vec<&str> = files.iter().map(String::as_str).collect();
+            let errors = tree(&files).unwrap_err();
+            assert_eq!(errors.as_slice()[0].code, RESERVED_NAME);
+            assert!(tree(&files[..2]).is_ok());
+        }
+        assert!(tree(&["skills/a/.gitignore", "skills/a/.github/x"]).is_ok());
     }
 
     #[test]

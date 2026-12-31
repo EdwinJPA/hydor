@@ -189,6 +189,7 @@ fn check_component(component: &str) -> Result<(), RelPathError> {
         character.is_control()
             || is_invisible(character)
             || is_combining(character)
+            || matches!(character, '\u{200c}' | '\u{200d}' | '\u{206a}'..='\u{206f}')
             || matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\')
     };
     if let Some(character) = component.chars().find(|character| is_forbidden(*character)) {
@@ -253,11 +254,22 @@ pub enum ResourceKind {
     Agent,
     /// Prompt that the user invokes by name.
     Command,
+    /// Command that runs when something happens.
+    Hook,
+    /// Server of the Model Context Protocol.
+    McpServer,
 }
 
 impl ResourceKind {
     /// Every kind.
-    pub const ALL: &[Self] = &[Self::Rule, Self::Skill, Self::Agent, Self::Command];
+    pub const ALL: &[Self] = &[
+        Self::Rule,
+        Self::Skill,
+        Self::Agent,
+        Self::Command,
+        Self::Hook,
+        Self::McpServer,
+    ];
 
     /// Reads a kind as it is written in identifiers.
     pub fn parse(text: &str) -> Option<Self> {
@@ -272,6 +284,8 @@ impl ResourceKind {
             Self::Skill => "skill",
             Self::Agent => "agent",
             Self::Command => "command",
+            Self::Hook => "hook",
+            Self::McpServer => "mcp",
         }
     }
 }
@@ -459,6 +473,8 @@ mod tests {
             ("a\u{202e}gpj.sh", ForbiddenCharacter('\u{202e}')),
             ("a\u{200b}", ForbiddenCharacter('\u{200b}')),
             ("e\u{301}", ForbiddenCharacter('\u{301}')),
+            ("a\u{200d}", ForbiddenCharacter('\u{200d}')),
+            ("a\u{206a}", ForbiddenCharacter('\u{206a}')),
             ("a.", TrailingDotOrSpace),
             ("a /b", TrailingDotOrSpace),
             ("NUL", DeviceName),

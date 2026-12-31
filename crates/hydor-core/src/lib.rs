@@ -5,6 +5,7 @@
 pub mod diagnostic;
 pub mod document;
 pub mod id;
+pub mod interpolate;
 pub mod ir;
 pub mod json;
 pub mod lock;
@@ -15,3 +16,4 @@ pub mod select;
 pub mod state;
 pub mod target;
 pub mod trust;
+pub mod validate;

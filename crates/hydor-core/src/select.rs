@@ -6,6 +6,7 @@ use crate::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings, Locati
 use crate::id::{Name, ResourceId, ResourceKind};
 use crate::ir::{Agent, Ir, Meta, RawRef};
 use crate::pack::ParsedPack;
+use crate::validate::{check_hook, check_server};
 
 /// A reference names nothing that exists.
 pub const UNRESOLVED_REF: Code = Code::new("validate.unresolved_ref");
@@ -37,25 +38,33 @@ pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics> {
         ir.rules.extend(pack.rules);
         ir.skills.extend(pack.skills);
         ir.commands.extend(pack.commands);
+        ir.hooks.extend(pack.hooks);
+        ir.mcp_servers.extend(pack.mcp_servers);
         agents.extend(pack.agents);
     }
-    let skills: BTreeSet<ResourceId> = ir
-        .skills
-        .iter()
-        .map(|skill| skill.meta.id.clone())
-        .collect();
+    let ids = |kind| {
+        let ids = ir.metas().map(|meta| &meta.id);
+        let ids = ids.filter(move |id| id.kind == kind);
+        ids.cloned().collect::<BTreeSet<ResourceId>>()
+    };
+    let skills = ids(ResourceKind::Skill);
+    let servers = ids(ResourceKind::McpServer);
     let resolve = |agent: Agent<RawRef>| {
         let mut own = Findings::default();
-        let references = agent.skills.iter();
-        let references = references
-            .filter_map(|raw| own.keep(find(raw, &agent.meta.id, ResourceKind::Skill, &skills)));
-        let references = references.collect();
+        let mut resolve = |references: &[RawRef], kind, known| {
+            let found = references.iter();
+            let found = found.filter_map(|raw| own.keep(find(raw, &agent.meta.id, kind, known)));
+            found.collect::<Vec<ResourceId>>()
+        };
+        let agent_skills = resolve(&agent.skills, ResourceKind::Skill, &skills);
+        let agent_servers = resolve(&agent.mcp_servers, ResourceKind::McpServer, &servers);
         findings.absorb_for(own, &agent.meta.id);
         Agent {
             meta: agent.meta,
             prompt: agent.prompt,
             model: agent.model,
-            skills: references,
+            skills: agent_skills,
+            mcp_servers: agent_servers,
         }
     };
     ir.agents = agents.into_iter().map(resolve).collect();
@@ -63,7 +72,19 @@ pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics> {
     ir.skills.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
     ir.agents.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
     ir.commands.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
+    ir.hooks.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
+    ir.mcp_servers.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
     reject_duplicates(&ir, &mut findings);
+    for hook in &ir.hooks {
+        let mut own = Findings::default();
+        check_hook(hook, &mut own);
+        findings.absorb_for(own, &hook.meta.id);
+    }
+    for server in &ir.mcp_servers {
+        let mut own = Findings::default();
+        check_server(server, &mut own);
+        findings.absorb_for(own, &server.meta.id);
+    }
     findings.into_result(Some(ir))
 }
 
@@ -287,6 +308,47 @@ mod tests {
             let help = found.help.unwrap();
             assert!(help.contains("`h:skill/review`"), "{help}");
         }
+    }
+
+    /// Pack with servers of these names.
+    fn servers(name: &str, names: &[&str]) -> ParsedPack {
+        let manifest = "schema_version = 1\n[pack]\nname = \"p\"\n";
+        let mut files = vec![("hydor-pack.toml".to_owned(), manifest)];
+        let server = "[stdio]\ncommand = \"a\"\n";
+        files.extend(
+            names
+                .iter()
+                .map(|name| (format!("mcp/{name}.toml"), server)),
+        );
+        let files = files.into_iter();
+        let files = files.map(|(path, text)| (RelPath::parse(&path).unwrap(), text.into()));
+        let tree = PackTree::new(name, files).unwrap();
+        parse_pack(&Name::parse(name).unwrap(), &tree)
+            .unwrap()
+            .value
+    }
+
+    #[test]
+    fn resolves_server_in_other_pack() {
+        let own = pack("h", &[agent("mcp_servers: [db]\n")]);
+        let ir = assemble(vec![own, servers("c", &["db"])]).unwrap().value;
+        let ids: Vec<String> = ir.agents[0]
+            .mcp_servers
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(ids, ["c:mcp/db"]);
+    }
+
+    #[test]
+    fn locates_unresolved_server() {
+        let own = pack("h", &[agent("mcp_servers: [bd]\n")]);
+        let found = error(vec![own, servers("c", &["db"])]);
+        assert_eq!(found.code, UNRESOLVED_REF);
+        assert_eq!(found.location.unwrap().line, 3);
+        assert!(found.help.unwrap().contains("c:mcp/db"));
+        let own = pack("h", &[REVIEW, agent("mcp_servers: [\"h:skill/review\"]\n")]);
+        assert_eq!(error(vec![own]).code, WRONG_REF_KIND);
     }
 
     #[test]

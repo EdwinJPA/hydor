@@ -1,10 +1,12 @@
 //! Neutral model with the resources of every pack, independent of any tool.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 use crate::diagnostic::Location;
 use crate::document::LocatedValue;
 use crate::id::{RelPath, ResourceId, is_invisible};
+use crate::interpolate::Template;
 
 /// Resources of every pack, sorted by identifier.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -17,6 +19,10 @@ pub struct Ir {
     pub agents: Vec<Agent>,
     /// Commands.
     pub commands: Vec<Command>,
+    /// Hooks.
+    pub hooks: Vec<Hook>,
+    /// Servers of the Model Context Protocol.
+    pub mcp_servers: Vec<McpServer>,
 }
 
 impl Ir {
@@ -26,7 +32,13 @@ impl Ir {
         let skills = self.skills.iter().map(|skill| &skill.meta);
         let agents = self.agents.iter().map(|agent| &agent.meta);
         let commands = self.commands.iter().map(|command| &command.meta);
-        rules.chain(skills).chain(agents).chain(commands)
+        let hooks = self.hooks.iter().map(|hook| &hook.meta);
+        rules
+            .chain(skills)
+            .chain(agents)
+            .chain(commands)
+            .chain(hooks)
+            .chain(self.mcp_servers.iter().map(|server| &server.meta))
     }
 }
 
@@ -99,6 +111,111 @@ pub struct Agent<R = ResourceId> {
     pub model: Option<String>,
     /// Skills that it always knows.
     pub skills: Vec<R>,
+    /// Servers that it can use.
+    pub mcp_servers: Vec<R>,
+}
+
+/// Command that the tool runs when something happens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hook {
+    /// Shared fields.
+    pub meta: Meta,
+    /// When it runs.
+    pub event: HookEvent,
+    /// What it applies to. Each tool interprets it.
+    pub matcher: Option<String>,
+    /// What it runs.
+    pub run: HookRun,
+    /// Where the pack says what it runs.
+    pub location: Location,
+    /// Most seconds that it can take.
+    pub timeout: Option<NonZeroU32>,
+    /// Files that it needs.
+    pub assets: Vec<Asset>,
+}
+
+/// Moment when a hook runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    /// A session starts.
+    SessionStart,
+    /// The user sends a message.
+    UserPromptSubmit,
+    /// Before the agent uses a tool.
+    PreToolUse,
+    /// After the agent uses a tool.
+    PostToolUse,
+    /// The agent finishes.
+    Stop,
+}
+
+/// What a hook runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookRun {
+    /// A line that a shell interprets.
+    Shell {
+        /// The line.
+        command: Template,
+        /// The shell, if the pack chooses one.
+        shell: Option<ShellKind>,
+    },
+    /// A program with its arguments, without a shell.
+    Exec {
+        /// The program.
+        program: Template,
+        /// Its arguments.
+        args: Vec<Template>,
+    },
+}
+
+/// Shell of a hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    /// Bash, or `sh` where the tool uses it.
+    Bash,
+    /// `PowerShell`.
+    PowerShell,
+}
+
+/// Server of the Model Context Protocol.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpServer {
+    /// Shared fields.
+    pub meta: Meta,
+    /// How to reach it.
+    pub transport: McpTransport,
+    /// Where the pack says what it runs or connects to.
+    pub location: Location,
+}
+
+/// How to reach a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpTransport {
+    /// A program that talks through its input and output.
+    Stdio {
+        /// The program.
+        command: Template,
+        /// Its arguments.
+        args: Vec<Template>,
+        /// Environment variables that it gets.
+        env: BTreeMap<String, Setting>,
+    },
+    /// A server on the network.
+    Http {
+        /// Address.
+        url: Template,
+        /// Headers that every request carries.
+        headers: BTreeMap<String, Setting>,
+    },
+}
+
+/// Value of a variable or of a header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    /// The value.
+    pub template: Template,
+    /// Where it is written.
+    pub location: Location,
 }
 
 /// Name of another resource as a pack writes it.
