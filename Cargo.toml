@@ -16,6 +16,7 @@ hydor-fs = { path = "crates/hydor-fs", version = "0.1.0" }
 hydor-source = { path = "crates/hydor-source", version = "0.1.0" }
 hydor-target-claude = { path = "crates/hydor-target-claude", version = "0.1.0" }
 insta = "1.49.0"
+jsonc-parser = { version = "=0.35.0", features = ["cst", "serde_json"] }
 proptest = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
