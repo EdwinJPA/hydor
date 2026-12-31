@@ -40,4 +40,6 @@ N/A: nace de la hoja de ruta.
 
 Ninguna.
 
+Desde el 2026-12-30, el usuario delega las decisiones que surjan al implementar. Se anotan en `design.md`.
+
 **Read at:** f0ee574, con la arquitectura de `hydor-architecture` publicada y sin commitear. El código que cita lo crean los cambios anteriores: se relee antes de empezar.

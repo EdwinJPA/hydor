@@ -49,7 +49,7 @@ Entorno: `GIT_TERMINAL_PROMPT=0` sin terminal o con `--json`, `GIT_ALLOW_PROTOCO
 ## Errors
 
 - `ls-tree -l` da el tamaño de cada objeto: los límites de NFR-9 se comprueban antes de leerlos.
-- Códigos nuevos: `source.git_not_found`, `source.git_too_old`, `source.unreachable`, `source.ref_not_found`, `source.commit_missing`, `source.hash_mismatch`, `source.unknown_pack`, `source.cache_io`, `manifest.invalid_source`, `manifest.invalid_url`, `manifest.url_with_credentials`, `pack.submodule`.
+- Códigos nuevos: `source.git_not_found`, `source.git_too_old`, `source.unreachable`, `source.ref_not_found`, `source.commit_missing`, `source.hash_mismatch`, `source.unknown_pack`, `source.cache_io`, `manifest.invalid_source`, `manifest.invalid_url`, `manifest.url_with_credentials`, `pack.submodule`, `pack.lfs_pointer`.
 - La salida de git se incluye en el diagnóstico tras quitar cualquier credencial.
 
 ## Data

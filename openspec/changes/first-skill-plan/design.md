@@ -10,7 +10,8 @@
 
 | Module | Responsibility | May depend on |
 | --- | --- | --- |
-| `hydor-core::diagnostic` | `Diagnostic`, `Code`, `Diagnostics`, `Checked` | — |
+| `hydor-core::diagnostic` | `Diagnostic`, `Code`, `Diagnostics`, `Checked`, `Findings` | — |
+| `hydor-core::document` | TOML y YAML como un mismo árbol con posiciones, y lectura estricta de tablas | `diagnostic` |
 | `hydor-core::id` | `Name`, `RelPath`, `ResourceKind`, `ResourceId`, `TargetId`, `ContentHash` | `diagnostic` |
 | `hydor-core::manifest` | Leer y validar `hydor.toml` | `id`, `diagnostic` |
 | `hydor-core::pack` | `PackTree`, normalización, lectura de skills | `id`, `ir`, `diagnostic` |
@@ -22,7 +23,7 @@
 | `hydor-fs::observe` | Observar destinos | `hydor-core` |
 | `hydor-target-claude` | `skill`, `frontmatter`, `extensions`, `embedded` | `hydor-core` |
 | `hydor-cli::app` | `plan`, sin imprimir | Todos |
-| `hydor-cli::ui` | `text`, `json`, `diagnostics` | `app` |
+| `hydor-cli::ui` | `text`, `json`, `diagnostics`, `style` | `app` |
 
 ## Interfaces
 
@@ -43,28 +44,28 @@ impl RelPath { pub fn parse(text: &str) -> Result<Self, RelPathError>; pub fn jo
 pub struct SourceText { pub file: String, pub text: String }
 pub fn parse_manifest(source: &SourceText, known_targets: &BTreeSet<TargetId>) -> Result<Checked<Manifest>, Diagnostics>;
 pub struct Manifest { pub project: Project, pub sources: BTreeMap<Name, Source>, pub targets: BTreeMap<TargetId, TargetOptions> }
-pub enum Source { Path { path: String } }
-pub struct TargetOptions(BTreeMap<String, OptionValue>);
-pub struct OptionValue { pub value: toml::Value, pub location: Location }
+pub enum Source { Path { path: String, location: Location } }
+pub type TargetOptions = BTreeMap<String, LocatedValue>;
+pub struct LocatedValue { pub value: serde_json::Value, pub key_location: Location, pub location: Location }
 
 impl PackTree {
-    pub fn new(files: impl IntoIterator<Item = (RelPath, Vec<u8>)>) -> Result<Self, Diagnostics>;
+    pub fn new(label: impl Into<String>, files: impl IntoIterator<Item = (RelPath, Vec<u8>)>) -> Result<Self, Diagnostics>;
     pub fn hash(&self) -> ContentHash;
 }
 pub fn parse_pack(name: &Name, tree: &PackTree) -> Result<Checked<ParsedPack>, Diagnostics>;
-pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics>;
+pub fn assemble(packs: Vec<ParsedPack>) -> Ir;
 
 pub enum Observation { Absent, Present(ContentHash), CaseAlias(RelPath), Blocked(BlockReason) }
 pub struct Observed { pub files: BTreeMap<RelPath, Observation> }
-pub fn reconcile(desired: &DesiredState, observed: &Observed) -> Plan;
-pub struct Plan { pub changes: Vec<Change>, pub blockers: Vec<Blocker> }
+pub fn reconcile(target: TargetId, desired: &DesiredState, observed: &Observed) -> TargetPlan;
+pub struct Plan { pub targets: Vec<TargetPlan> }
 impl Plan { pub fn hash(&self) -> ContentHash; }
 
-pub fn read_path_pack(root: &std::path::Path) -> Result<PackTree, Diagnostics>;
+pub fn read_path_pack(root: &std::path::Path, label: &str, limits: &Limits) -> Result<PackTree, Diagnostics>;
 pub fn observe(root: &std::path::Path, destinations: &BTreeSet<RelPath>) -> Result<Observed, Diagnostics>;
 ```
 
-El trait `Target`, `DesiredState`, `Artifact` y `Grant` son los de `docs/architecture/overview.md`. `render` devuelve concesiones; `app::plan` las convierte en `target.claude.needs_trust` hasta `execution-trust`.
+El trait `Target`, `DesiredState`, `Artifact` y `Grant` son los de `docs/architecture/overview.md`, con lo que usa este cambio: `Artifact` solo es un archivo, y `may_own` llega con el state. `DesiredState` lleva además `mode`, que pide la salida `--json`, y `Grant`, la posición. `render` devuelve concesiones; `app::plan` las convierte en `target.claude.needs_trust` hasta `execution-trust`.
 
 Frontmatter: `---\n`, una línea `<clave>: <valor en JSON>` por campo, `---\n` y el cuerpo. JSON escapa los caracteres que YAML trataría aparte, y `\u007f` y `\u0085` se escapan también.
 
@@ -76,8 +77,8 @@ Comando incrustado: `!` al principio de línea o tras un espacio, seguido de tex
 
 - `Diagnostics` tiene siempre al menos un error; se construye solo con `Diagnostics::from_errors`, que lo exige.
 - Los lectores acumulan: un recurso inválido no impide leer los demás.
-- `hydor-cli` convierte `Diagnostics` en informes de `miette` con el texto del archivo, y en JSON.
-- Códigos: `cli.usage`; `manifest.*` (`not_found`, `invalid_toml`, `unknown_key`, `unsupported_version`, `missing_field`, `invalid_targets`, `unknown_target`, `invalid_name`, `path_not_found`); `pack.*` (`missing_manifest`, `invalid_toml`, `invalid_frontmatter`, `unknown_field`, `missing_field`, `name_mismatch`, `missing_skill_file`, `invalid_name`, `symlink`, `reserved_name`, `invalid_path`, `not_utf8`, `limit_exceeded`, `lfs_pointer`, `unsupported_version`); `target.destination_collision`; `target.claude.*` (`unknown_option`, `typed_field_in_extensions`, `unknown_extension_field`, `needs_trust`); `fs.*` (`conflict`, `blocked_path`, `io`).
+- `hydor-cli::ui::diagnostics` los presenta con el formato de `docs/specs/cli.md#mensajes-de-error`, y `ui::json`, en JSON.
+- Códigos: `cli.usage`; `manifest.*` (`not_found`, `invalid_toml`, `unknown_key`, `unsupported_version`, `missing_field`, `invalid_value`, `invalid_targets`, `unknown_target`, `invalid_name`, `path_not_found`); `pack.*` (`missing_manifest`, `invalid_toml`, `invalid_frontmatter`, `unknown_field`, `missing_field`, `invalid_value`, `name_mismatch`, `missing_skill_file`, `unexpected_file`, `invalid_name`, `symlink`, `reserved_name`, `invalid_path`, `not_utf8`, `limit_exceeded`, `unsupported_version`); `source.io`; `target.destination_collision`; `target.claude.*` (`unknown_option`, `invalid_option`, `typed_field_in_extensions`, `unknown_extension_field`, `needs_trust`); `fs.*` (`conflict`, `blocked_path`, `io`).
 
 ## Data
 
@@ -96,8 +97,7 @@ N/A: un hilo y ninguna escritura.
 | `serde-saphyr` 3.2.0 | MIT OR Apache-2.0 | Frontmatter YAML, con posiciones | `serde_yaml` no tiene mantenimiento |
 | `sha2` 0.11.3 | MIT OR Apache-2.0 | Hashes | La biblioteca estándar no tiene SHA-256 |
 | `clap` 4.6.10, `derive` | MIT OR Apache-2.0 | Argumentos y ayuda | Reemplaza el análisis a mano de `workspace-foundation` |
-| `miette` 7.6.0, `fancy-no-backtrace` | Apache-2.0 | Errores con el código fuente | Solo en `hydor-cli` |
-| Desarrollo: `insta` 1.49.0, `assert_cmd` 2.2.2, `proptest` 1.12.0, `tempfile` 3.27.0 | MIT o Apache-2.0 | Pruebas | — |
+| Desarrollo: `insta` 1.49.0, `proptest` 1.12.0, `tempfile` 3.27.0 | MIT o Apache-2.0 | Pruebas | — |
 
 `serde_json` va sin `preserve_order`: con él, el orden de las claves dejaría de ser estable.
 
@@ -123,6 +123,10 @@ N/A: `tracing` llega con `sync-and-state`.
 ## Decisions
 
 - `ParsedPack` separado de `Ir`: las referencias se resuelven al unir los packs, y así una `Ir` con referencias rotas no se puede construir.
+- Sin `miette`, aunque estaba aprobada: escribe «help:» en inglés de forma fija y no sigue el formato publicado. El presentador propio son unas 40 líneas.
+- Sin `assert_cmd`: `std::process::Command` y `CARGO_BIN_EXE_hydor` bastan.
+- Un árbol común para TOML y YAML en vez de `derive(Deserialize)`: los errores salen en español, con posición y todos de una vez.
+- YAML 1.2 estricto en booleanos: `yes` es texto, como en Claude Code.
 - El catálogo de códigos se reúne en una prueba de `hydor-cli` a partir de una constante `CODES` por crate, no de un registro global.
 - `CaseAlias` nace en la observación porque solo el disco sabe si dos nombres son el mismo archivo.
 
@@ -133,7 +137,7 @@ N/A: `tracing` llega con `sync-and-state`.
 
 ## Architecture feedback
 
-None
+- Ningún cambio cubre la regla 7 de `docs/architecture/ir.md` (`capabilities`). Anotado en `docs/architecture/feedback.md`.
 
 ## Open questions
 

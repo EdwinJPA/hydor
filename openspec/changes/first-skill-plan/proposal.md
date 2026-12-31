@@ -37,7 +37,7 @@ Ninguna.
 
 ## Impact
 
-Los cinco crates y `tests/fixtures/`. Entran `serde`, `serde_json`, `toml`, `serde-saphyr`, `sha2`, `clap` y `miette`; en pruebas, `insta`, `assert_cmd`, `proptest` y `tempfile`.
+Los cinco crates y `tests/fixtures/`. Entran `serde`, `serde_json`, `toml`, `serde-saphyr`, `sha2` y `clap`; en pruebas, `insta`, `proptest` y `tempfile`.
 
 ## Definition of done
 
