@@ -412,7 +412,8 @@ pub(crate) fn latest_commit(
                 label: "",
                 location,
             };
-            source.latest(&git(place)).map(Some)
+            let cache = Cache::new(own_folder(place.cache.as_ref(), "HYDOR_CACHE_DIR")?);
+            source.latest(&cache, &git(place)).map(Some)
         }
     }
 }

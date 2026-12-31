@@ -3,9 +3,13 @@
 
 mod support;
 
+use std::time::{Duration, Instant};
+
+use hydor_core::git::{CommitId, GitUrl};
 use hydor_core::pack::{
     INVALID_PATH, LFS_POINTER, LIMIT_EXCEEDED, Limits, MISSING_MANIFEST, SUBMODULE, SYMLINK,
 };
+use hydor_source::git::{Git, GitError};
 use hydor_source::path::read_path_pack;
 use support::{PACK, Repo, branch, commit_of, error, rev, tag, text};
 
@@ -147,6 +151,88 @@ fn checks_sizes_before_reading() {
     let found = error(repo.resolve(rev(&commit), None));
     assert_eq!(found.code, LIMIT_EXCEEDED);
     assert!(found.location.unwrap().file.ends_with("skills/x/a.bin"));
+}
+
+#[test]
+fn the_whole_pack_has_limits() {
+    let repo = Repo::new();
+    let deep = |levels: usize| format!("skills/{}a.md", "x/".repeat(levels - 1));
+    repo.import(&[(deep(32), "x".to_owned())]);
+    let commit = CommitId::parse(&repo.git(&["rev-parse", "main"])).unwrap();
+    let read = |commit: &CommitId, files, pack_bytes| {
+        let limits = Limits {
+            files,
+            pack_bytes,
+            ..Limits::DEFAULT
+        };
+        let folder = repo.root().join(".git");
+        let pack = repo
+            .program()
+            .read_pack(&folder, commit, None, "p", &limits);
+        pack.unwrap().map_err(|errors| {
+            let found = &errors.as_slice()[0];
+            (found.code, found.message.clone())
+        })
+    };
+    let size = read(&commit, 3, u64::MAX).unwrap().size();
+    assert!(read(&commit, 3, size).is_ok());
+    let (code, message) = read(&commit, 2, size).unwrap_err();
+    assert_eq!(
+        (code, message.contains("2 archivos")),
+        (LIMIT_EXCEEDED, true)
+    );
+    let (code, message) = read(&commit, 3, size - 1).unwrap_err();
+    assert_eq!((code, message.contains("0 MiB")), (LIMIT_EXCEEDED, true));
+    repo.import(&[(deep(33), "x".to_owned())]);
+    let commit = CommitId::parse(&repo.git(&["rev-parse", "main"])).unwrap();
+    let (code, message) = read(&commit, 9, u64::MAX).unwrap_err();
+    assert_eq!(
+        (code, message.contains("32 niveles")),
+        (LIMIT_EXCEEDED, true)
+    );
+}
+
+#[test]
+fn an_old_commit_is_found_after_downloading_only_the_last_one() {
+    let repo = Repo::new();
+    repo.git(&["tag", "--delete", "v1"]);
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit(&[("rules/a.md", "dos\n")]);
+    repo.resolve(branch("main"), None).unwrap();
+    let (_, locked) = repo.resolve(rev(&first[..9]), None).unwrap();
+    assert_eq!(commit_of(&locked), first);
+}
+
+#[test]
+fn the_configuration_cannot_choose_an_unencrypted_transport() {
+    let repo = Repo::new();
+    repo.configure("[url \"http://127.0.0.1:9/\"]\n\tinsteadOf = file:///\n");
+    let found = error(repo.resolve(tag("v1"), None));
+    let text = format!("{found:?}");
+    assert!(text.contains("transport 'http' not allowed"), "{text}");
+}
+
+#[test]
+fn stops_reading_a_tree_that_never_ends() {
+    let repo = Repo::new();
+    repo.commit_bomb();
+    let found = error(repo.resolve(branch("bomba"), None));
+    assert_eq!(found.code, LIMIT_EXCEEDED);
+}
+
+#[test]
+fn a_git_that_does_not_finish_is_stopped() {
+    let repo = Repo::new();
+    let git = repo
+        .program()
+        .with_variable("GIT_SSH_COMMAND", "sleep 5; false")
+        .with_max_time(Duration::from_millis(500));
+    let url = GitUrl::parse("ssh://git@ejemplo.invalid/x").unwrap();
+    let folder = repo.folder.path().join("repo");
+    let start = Instant::now();
+    let found = git.find(&folder, &url, &tag("v1"));
+    assert!(matches!(found, Err(GitError::Failed(text)) if text.contains("no terminó")));
+    assert!(start.elapsed() < Duration::from_secs(4));
 }
 
 #[test]

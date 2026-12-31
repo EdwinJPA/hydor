@@ -73,8 +73,12 @@ impl GitSource<'_> {
         git: &dyn Git,
     ) -> Result<(PackTree, LockedPack), Diagnostics> {
         let locked = locked.and_then(|locked| Some((locked.commit.as_ref()?, &locked.hash)));
+        let locked = locked.filter(|(commit, _)| match self.reference {
+            GitRef::Rev(start) => commit.as_str().starts_with(start),
+            GitRef::Tag(_) | GitRef::Branch(_) => true,
+        });
         if let Some((commit, hash)) = locked
-            && let Some(pack) = cache.pack(hash, &self.shown(commit))
+            && let Some(pack) = cache.pack(&self.version(commit), hash, &self.shown(commit))
         {
             info!("{}: de la caché", self.name);
             return Ok((pack, self.locked(commit, *hash)));
@@ -89,7 +93,7 @@ impl GitSource<'_> {
                     GitRef::Rev(commit) if CommitId::parse(commit).is_err() => {
                         git.expand(&repo, self.url, commit)
                     }
-                    _ => git.find(self.url, self.reference),
+                    _ => git.find(&repo, self.url, self.reference),
                 };
                 found
                     .map_err(|error| self.error(error))?
@@ -105,7 +109,7 @@ impl GitSource<'_> {
         if locked.is_some_and(|(_, expected)| *expected != hash) {
             return Err(self.hash_mismatch(&commit).into());
         }
-        if let Err(error) = cache.keep(&pack) {
+        if let Err(error) = cache.keep(&self.version(&commit), &pack) {
             debug!("no se puede guardar {} en la caché: {error}", self.name);
         }
         info!("{}: leído de git, commit {}", self.name, commit.short());
@@ -117,11 +121,20 @@ impl GitSource<'_> {
     /// # Errors
     ///
     /// Fails if the repository cannot be read or does not have it.
-    pub fn latest(&self, git: &dyn Git) -> Result<CommitId, Diagnostic> {
+    pub fn latest(&self, cache: &Cache, git: &dyn Git) -> Result<CommitId, Diagnostic> {
+        let (repo, _guard) = cache
+            .repository(self.url)
+            .map_err(|error| self.cache_error(&error))?;
         let found = git
-            .find(self.url, self.reference)
+            .find(&repo, self.url, self.reference)
             .map_err(|error| self.error(error))?;
         found.ok_or_else(|| self.ref_not_found())
+    }
+
+    /// Text that identifies a pack in the cache.
+    fn version(&self, commit: &CommitId) -> String {
+        let subdir = self.subdir.map_or("", RelPath::as_str);
+        format!("{}\n{commit}\n{subdir}", self.url)
     }
 
     /// Name of the pack in diagnostics.
@@ -158,6 +171,11 @@ impl GitSource<'_> {
                 UNREACHABLE,
                 format!("no se puede leer el repositorio del pack `{name}`: {output}"),
                 "comprueba la dirección, la conexión y que tus credenciales de git funcionan",
+            ),
+            GitError::TooMuch => self.diagnostic(
+                UNREACHABLE,
+                format!("el repositorio del pack `{name}` responde con más datos de los que Hydor admite"),
+                "comprueba que la dirección es la de un pack",
             ),
             GitError::CommitMissing => self.diagnostic(
                 COMMIT_MISSING,

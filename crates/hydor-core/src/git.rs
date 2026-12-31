@@ -15,7 +15,7 @@ pub struct GitUrl(String);
 pub enum GitUrlError {
     /// It is not one of the forms that Hydor accepts.
     Invalid,
-    /// It carries a password or a token.
+    /// It carries a password, a token or parameters, which can be one.
     Credentials,
 }
 
@@ -51,19 +51,15 @@ fn check_url(scheme: &str, rest: &str) -> Result<(), GitUrlError> {
         Some((user, host)) => (Some(user), host),
         None => (None, authority),
     };
-    let is_host = !host.is_empty() && !host.starts_with('-');
     let is_valid = match scheme {
         "https" if user.is_some() => return Err(GitUrlError::Credentials),
         "ssh" if user.is_some_and(|user| user.contains(':')) => {
             return Err(GitUrlError::Credentials);
         }
-        "https" => is_host,
-        "ssh" => is_host && user.is_none_or(is_plain),
-        "file" => {
-            let path = path.replace('\\', "/");
-            let is_here = ["", "localhost"].contains(&authority);
-            is_here && path.starts_with('/') && !path.starts_with("//")
-        }
+        "https" | "ssh" if path.contains(['?', '#']) => return Err(GitUrlError::Credentials),
+        "https" => is_host(host),
+        "ssh" => is_host(host) && user.is_none_or(is_plain),
+        "file" => ["", "localhost"].contains(&authority) && is_local(path),
         _ => false,
     };
     if is_valid {
@@ -71,6 +67,43 @@ fn check_url(scheme: &str, rest: &str) -> Result<(), GitUrlError> {
     } else {
         Err(GitUrlError::Invalid)
     }
+}
+
+/// Whether a text is a machine, with or without a port. Git decodes what is encoded, so nothing can
+/// be.
+fn is_host(text: &str) -> bool {
+    let is_port = |port: &str| port.parse::<u16>().is_ok();
+    if let Some(rest) = text.strip_prefix('[') {
+        let is_part = |character: char| character.is_ascii_hexdigit() || ":.".contains(character);
+        return rest.split_once(']').is_some_and(|(address, port)| {
+            address.contains(':')
+                && address.chars().all(is_part)
+                && (port.is_empty() || port.strip_prefix(':').is_some_and(is_port))
+        });
+    }
+    match text.split_once(':') {
+        Some((name, port)) => is_plain(name) && is_port(port),
+        None => is_plain(text),
+    }
+}
+
+/// Whether a path is of this machine once git decodes it. Windows takes one that starts with two
+/// separators for another machine.
+fn is_local(path: &str) -> bool {
+    let mut parts = path.split('%');
+    let is_separator = |byte: u8| byte == b'/' || byte == b'\\';
+    let first = parts.next().unwrap_or_default();
+    let is_escaped_well = parts.all(|part| {
+        let byte = part
+            .get(..2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        byte.is_some_and(|byte| !is_separator(byte) && !b"%?*".contains(&byte) && byte >= b' ')
+    });
+    let is_first = |character: char| character == '/' || character == '\\';
+    is_escaped_well
+        && first.starts_with('/')
+        && !first[1..].starts_with(is_first)
+        && !path.contains(['?', '*', '#'])
 }
 
 /// Checks the short form of `ssh`: `user@host:path`.
@@ -213,6 +246,9 @@ mod tests {
             "file:///home/ana/pack",
             "file:///C:/Repos/pack",
             "file://localhost/home/ana/pack",
+            "file:///home/ana/mis%20packs/%C3%B1",
+            "ssh://git@[2001:db8::1]:22/a.git",
+            "https://[::1]/a.git",
         ] {
             assert_eq!(GitUrl::parse(url).map(|url| url.0).as_deref(), Ok(url));
         }
@@ -248,6 +284,23 @@ mod tests {
             "file:////servidor/pack",
             "file:///\\servidor/pack",
             "file://",
+            "file:///%2fservidor/pack",
+            "file:///%5Cservidor/pack",
+            "file:///??/UNC/servidor/pack",
+            "file:///%3f%3f/UNC/servidor/pack",
+            "file:///a%0ab",
+            "file:///a%2",
+            "file:///a%ñ",
+            "file:///a%zz",
+            "ssh://github.com%40otra.example/org/pack",
+            "ssh://git@a`id`/x",
+            "ssh://git@$(id)/x",
+            "https://a%2f/x",
+            "https://a:puerto/x",
+            "https://a:99999/x",
+            "https://[id]/x",
+            "https://[::1/x",
+            "https://[::1]x/x",
         ] {
             assert_eq!(GitUrl::parse(url), Err(GitUrlError::Invalid), "{url}");
         }
@@ -260,6 +313,10 @@ mod tests {
             "https://token@example.com/x.git",
             "ssh://git:secreto@example.com/x.git",
             "https://a%40b:c@example.com/x",
+            "https://example.com/x?private_token=abc",
+            "https://example.com?token=abc",
+            "https://example.com/x#abc",
+            "ssh://git@example.com/x?token=abc",
         ] {
             assert_eq!(GitUrl::parse(url), Err(GitUrlError::Credentials), "{url}");
         }

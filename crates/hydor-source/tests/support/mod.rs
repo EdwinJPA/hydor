@@ -87,6 +87,42 @@ impl Repo {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
+    /// Commits a tree with the same folders again and again: a trillion files in a few bytes.
+    pub fn commit_bomb(&self) -> String {
+        let blob = self.git(&["rev-parse", "HEAD:rules/a.md"]);
+        let manifest = self.git(&["rev-parse", "HEAD:hydor-pack.toml"]);
+        let mut tree = self.tree(
+            &(0..10)
+                .map(|name| format!("100644 blob {blob}\t{name}\n"))
+                .collect::<String>(),
+        );
+        for _ in 0..11 {
+            let level = (0..10).map(|name| format!("040000 tree {tree}\t{name}\n"));
+            tree = self.tree(&level.collect::<String>());
+        }
+        let root = format!("100644 blob {manifest}\thydor-pack.toml\n040000 tree {tree}\tskills\n");
+        let root = self.tree(&root);
+        let commit = self.git(&["commit-tree", &root, "-m", "x"]);
+        self.git(&["update-ref", "refs/heads/bomba", &commit]);
+        commit
+    }
+
+    fn tree(&self, entries: &str) -> String {
+        let mut child = Command::new("git")
+            .arg("mktree")
+            .current_dir(self.root())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(entries.as_bytes()).unwrap();
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     /// Writes files and commits everything. Returns the commit.
     pub fn commit(&self, files: &[(&str, &str)]) -> String {
         for (path, text) in files {

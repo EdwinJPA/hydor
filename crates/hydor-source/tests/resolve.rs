@@ -98,6 +98,28 @@ fn rejects_altered_lock_hash() {
 }
 
 #[test]
+fn a_lock_cannot_mix_two_versions() {
+    let repo = Repo::new();
+    let (_, first) = repo.resolve(tag("v1"), None).unwrap();
+    let last = repo.commit(&[("rules/a.md", "dos\n")]);
+    let (pack, second) = repo.resolve(branch("main"), None).unwrap();
+    let mixed = LockedPack {
+        hash: second.hash,
+        ..first.clone()
+    };
+    let found = error(repo.resolve(tag("v1"), Some(&mixed)));
+    assert_eq!(found.code.as_str(), "source.hash_mismatch");
+    for cache in [repo.cache(), elsewhere(&repo)] {
+        let program = repo.program();
+        for start in [last.as_str(), &last[..9]] {
+            let found = repo.resolve_with(rev(start), None, Some(&first), &cache, &program);
+            let (found, locked) = found.unwrap();
+            assert_eq!((found.hash(), locked), (pack.hash(), second.clone()));
+        }
+    }
+}
+
+#[test]
 fn cached_pack_needs_no_git() {
     let repo = Repo::new();
     let (pack, locked) = repo.resolve(tag("v1"), None).unwrap();

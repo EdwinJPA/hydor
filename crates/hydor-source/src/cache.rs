@@ -36,10 +36,11 @@ impl Cache {
         Ok((folder.join(name), lock))
     }
 
-    /// Pack with this content, if it is there and nobody changed it.
-    pub(crate) fn pack(&self, hash: &ContentHash, label: &str) -> Option<PackTree> {
+    /// Pack of a version, if it is there with this content and nobody changed it.
+    pub(crate) fn pack(&self, version: &str, hash: &ContentHash, label: &str) -> Option<PackTree> {
+        let known = fs::read_to_string(self.version(version)).ok()?;
         let folder = self.packs().join(digits(hash));
-        if !folder.is_dir() {
+        if known != digits(hash) || !folder.is_dir() {
             return None;
         }
         let pack = read_path_pack(&folder, label, &Limits::DEFAULT).ok();
@@ -50,20 +51,34 @@ impl Cache {
         pack
     }
 
-    /// Keeps a pack for the next time. If another run is faster, its copy stays.
-    pub(crate) fn keep(&self, pack: &PackTree) -> io::Result<()> {
+    /// Keeps the pack of a version for the next time. If another run is faster, its copy stays.
+    pub(crate) fn keep(&self, version: &str, pack: &PackTree) -> io::Result<()> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let folder = self.packs().join(digits(&pack.hash()));
-        if folder.is_dir() {
-            return Ok(());
+        let hash = digits(&pack.hash());
+        let folder = self.packs().join(&hash);
+        if !folder.is_dir() {
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
+            let temp = self.packs().join(format!("tmp-{}-{number}", process::id()));
+            let written = write(&temp, pack).and_then(|()| fs::rename(&temp, &folder));
+            if written.is_err() {
+                let _ = fs::remove_dir_all(&temp);
+            }
+            if !folder.is_dir() {
+                return written;
+            }
         }
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temp = self.packs().join(format!("tmp-{}-{number}", process::id()));
-        let written = write(&temp, pack).and_then(|()| fs::rename(&temp, &folder));
-        if written.is_err() {
-            let _ = fs::remove_dir_all(&temp);
+        let version = self.version(version);
+        if let Some(parent) = version.parent() {
+            fs::create_dir_all(parent)?;
         }
-        if folder.is_dir() { Ok(()) } else { written }
+        fs::write(version, hash)
+    }
+
+    /// File that says which content a version has, so that a lock cannot put the content of one
+    /// source in the place of another.
+    fn version(&self, version: &str) -> PathBuf {
+        let name = ContentHash::of(version.as_bytes());
+        self.root.join("versions").join(digits(&name))
     }
 
     fn packs(&self) -> PathBuf {
