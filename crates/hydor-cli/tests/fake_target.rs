@@ -12,6 +12,7 @@ use hydor_core::pack::{PackTree, parse_pack};
 use hydor_core::reconcile::{Action, Current, Force, Mode, Observed, reconcile};
 use hydor_core::select::assemble;
 use hydor_core::target::{Artifact, DesiredState, Target, Visibility};
+use hydor_core::trust::Approvals;
 
 const ID: TargetId = TargetId::new("notes");
 const NEEDS_FOLDER: Code = Code::new("target.notes.needs_folder");
@@ -88,6 +89,7 @@ fn second_target_needs_no_core_change() {
             observed: &Observed::default(),
             mode: Mode::Sync,
             force: &Force::default(),
+            approvals: &Approvals::default(),
         },
     );
     assert_eq!(

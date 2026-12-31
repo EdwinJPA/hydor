@@ -2,7 +2,9 @@
 source: crates/hydor-cli/tests/codes.rs
 expression: "declared.join(\"\\n\")"
 ---
+cli.invalid_data_folder
 cli.unknown_destination
+cli.unknown_resource
 cli.usage
 fs.blocked_path
 fs.conflict
@@ -51,7 +53,6 @@ target.claude.foreign_executable_path
 target.claude.invalid_key
 target.claude.invalid_option
 target.claude.name_collision
-target.claude.needs_trust
 target.claude.skill_not_preloadable
 target.claude.typed_field_in_extensions
 target.claude.unknown_extension_field

@@ -8,6 +8,7 @@ use crate::diagnostic::{Code, Diagnostic};
 use crate::id::{ContentHash, FieldHasher, RelPath, ResourceId, TargetId};
 use crate::state::{Origin, Record};
 use crate::target::{Artifact, DesiredState, Visibility};
+use crate::trust::{Approvals, TrustRequest, pending};
 
 /// A destination holds something that Hydor did not create.
 pub const CONFLICT: Code = Code::new("fs.conflict");
@@ -57,8 +58,15 @@ pub enum Observation {
     Absent,
     /// A file with this content.
     Present(ContentHash),
-    /// The file system finds it under a name that only differs in case.
-    CaseAlias(RelPath),
+    /// The file system finds it, or a folder above it, under a name that only differs in case.
+    CaseAlias {
+        /// First path with another name.
+        real: RelPath,
+        /// Everything at that path that is not a folder.
+        files: BTreeSet<RelPath>,
+        /// The folders at that path.
+        folders: BTreeSet<RelPath>,
+    },
     /// It cannot be written safely.
     Blocked(BlockReason),
 }
@@ -119,6 +127,8 @@ pub struct Current<'a> {
     pub mode: Mode,
     /// What the user allows to lose.
     pub force: &'a Force,
+    /// What the user approved.
+    pub approvals: &'a Approvals,
 }
 
 /// What to do in the project, for every target.
@@ -145,6 +155,8 @@ pub struct TargetPlan {
     pub notes: Vec<Diagnostic>,
     /// What will be registered once everything is applied.
     pub records: BTreeMap<RelPath, Record>,
+    /// What the user must have approved to apply it.
+    pub approvals: Approvals,
 }
 
 /// Change of one resource.
@@ -158,6 +170,8 @@ pub struct Change {
     pub operations: Vec<FileOp>,
     /// Files that already hold the desired content.
     pub adopted: Vec<RelPath>,
+    /// Approval that it needs first.
+    pub trust: Option<TrustRequest>,
 }
 
 /// File that nobody wants and that is not deleted.
@@ -193,6 +207,8 @@ pub enum Action {
     Delete,
     /// It existed with the desired content.
     Adopt,
+    /// It is as it should be, and only needs an approval.
+    Approve,
 }
 
 /// Operation on one file.
@@ -273,6 +289,7 @@ pub fn reconcile(target: TargetId, desired: &DesiredState, current: Current<'_>)
             kept: Vec::new(),
             notes: Vec::new(),
             records: BTreeMap::new(),
+            approvals: Approvals::of(desired),
         },
         changes: BTreeMap::new(),
         deleted: current.temps.iter().cloned().collect(),
@@ -281,7 +298,7 @@ pub fn reconcile(target: TargetId, desired: &DesiredState, current: Current<'_>)
     for artifact in desired.artifacts() {
         draft.want(artifact);
     }
-    draft.finish()
+    draft.finish(pending(desired, current.approvals))
 }
 
 /// What happens to a registered file that nobody wants.
@@ -298,6 +315,7 @@ struct Progress {
     adopted: Vec<RelPath>,
     is_known: bool,
     is_wanted: bool,
+    is_blocked: bool,
 }
 
 struct Draft<'a> {
@@ -366,9 +384,9 @@ impl Draft<'_> {
         let force = self.current.force;
         match (self.current.observed.at(path), record.origin) {
             (Observation::Absent, _) => Fate::Gone,
-            (Observation::Blocked(_), _) => Fate::Keep(KeptReason::Blocked),
-            (Observation::CaseAlias(_), Origin::Created) => Fate::Keep(KeptReason::Edited),
-            (Observation::CaseAlias(_), Origin::Adopted) => Fate::Keep(KeptReason::Adopted),
+            (Observation::Blocked(_) | Observation::CaseAlias { .. }, _) => {
+                Fate::Keep(KeptReason::Blocked)
+            }
             (Observation::Present(hash), Origin::Adopted) => match self.current.mode {
                 Mode::Clean if force.managed => Fate::Delete(*hash),
                 Mode::Clean | Mode::Sync => Fate::Keep(KeptReason::Adopted),
@@ -411,15 +429,18 @@ impl Draft<'_> {
         progress.is_known |= record.is_some();
 
         let deleted = &self.deleted;
+        let disappears = |files: &BTreeSet<RelPath>, folders: &BTreeSet<RelPath>| {
+            files.is_subset(deleted) && folders.is_subset(self.current.folders)
+        };
         let is_cleared = |reason: &BlockReason| match reason {
             BlockReason::Symlink(_) => false,
             BlockReason::ParentIsFile(parent) => deleted.contains(parent),
-            BlockReason::IsFolder { files, folders } => {
-                files.is_subset(deleted) && folders.is_subset(self.current.folders)
-            }
+            BlockReason::IsFolder { files, folders } => disappears(files, folders),
         };
         let found = match self.current.observed.at(path) {
-            Observation::CaseAlias(other) if deleted.contains(other) => &Observation::Absent,
+            Observation::CaseAlias { files, folders, .. } if disappears(files, folders) => {
+                &Observation::Absent
+            }
             Observation::Blocked(reason) if is_cleared(reason) => &Observation::Absent,
             found => found,
         };
@@ -445,12 +466,15 @@ impl Draft<'_> {
                 (Some(Some(*found)), Origin::Created)
             }
             (record, found) => {
+                progress.is_blocked = true;
                 self.plan.blockers.push(Blocker {
                     resource: artifact.resource.clone(),
                     path: path.clone(),
                     reason: match found {
                         Observation::Blocked(reason) => BlockerReason::Blocked(reason.clone()),
-                        Observation::CaseAlias(other) => BlockerReason::OtherCase(other.clone()),
+                        Observation::CaseAlias { real, .. } => {
+                            BlockerReason::OtherCase(real.clone())
+                        }
                         _ if record.is_some() => BlockerReason::Drift,
                         _ => BlockerReason::Conflict,
                     },
@@ -475,9 +499,15 @@ impl Draft<'_> {
         self.plan.records.insert(path.clone(), record);
     }
 
-    fn finish(mut self) -> TargetPlan {
+    fn finish(mut self, requests: Vec<TrustRequest>) -> TargetPlan {
+        let requests = requests.into_iter();
+        let mut requests: BTreeMap<ResourceId, TrustRequest> = requests
+            .map(|request| (request.resource.clone(), request))
+            .collect();
         for (resource, mut progress) in self.changes {
+            let trust = requests.remove(&resource);
             let action = match (progress.operations.is_empty(), progress.adopted.is_empty()) {
+                (true, true) if trust.is_some() && !progress.is_blocked => Action::Approve,
                 (true, true) => continue,
                 (true, false) => Action::Adopt,
                 _ if !progress.is_wanted => Action::Delete,
@@ -490,6 +520,7 @@ impl Draft<'_> {
                 action,
                 operations: progress.operations,
                 adopted: progress.adopted,
+                trust,
             });
         }
         self.plan
@@ -517,7 +548,9 @@ fn kept_note(
         Mode::Clean => (
             format!("se conserva `{resource}`, porque {why}: {paths}"),
             match reason {
-                KeptReason::Blocked => "revisa esa ruta y repite la orden",
+                KeptReason::Blocked => {
+                    "si es un enlace, una carpeta o cambió de mayúsculas, deshazlo y repite la orden"
+                }
                 _ => "ejecuta `hydor clean --force` para borrarlo también",
             },
         ),
@@ -534,6 +567,9 @@ impl Plan {
             field(format!("target {} {}", plan.target, plan.mode));
             for change in &plan.changes {
                 field(format!("change {}", change.resource));
+                if let Some(request) = &change.trust {
+                    field(format!("approve {}", request.hash));
+                }
                 for operation in &change.operations {
                     let before = operation.before();
                     let after = match operation {
@@ -567,6 +603,21 @@ impl Plan {
             FileOp::Write { visibility, .. } => has_state || *visibility == Visibility::Shared,
             FileOp::Delete { .. } => true,
         })
+    }
+
+    /// Approvals that are missing.
+    pub fn requests(&self) -> impl Iterator<Item = &TrustRequest> {
+        let changes = self.targets.iter().flat_map(|plan| &plan.changes);
+        changes.filter_map(|change| change.trust.as_ref())
+    }
+
+    /// What the user must have approved to apply it.
+    pub fn approvals(&self) -> Approvals {
+        let mut approvals = Approvals::default();
+        for plan in &self.targets {
+            approvals.extend(&plan.approvals);
+        }
+        approvals
     }
 
     /// Whether something stops it.
@@ -717,6 +768,7 @@ mod tests {
                 observed: &self.observed,
                 mode: self.mode,
                 force: &self.force,
+                approvals: &Approvals::default(),
             };
             reconcile(TargetId::new("claude"), &desired.unwrap(), current)
         }
@@ -871,9 +923,6 @@ mod tests {
             kept(&case.sees("x", present("editado")).plan()),
             KEPT_EDITED
         );
-        let case = Case::default().created("x", "uno");
-        let renamed = Observation::CaseAlias(path("X"));
-        assert_eq!(kept(&case.sees("x", renamed).plan()), KEPT_EDITED);
     }
 
     #[test]
@@ -1024,7 +1073,7 @@ mod tests {
     #[test]
     fn force_never_lifts_blocked_paths_or_other_case() {
         let link = Observation::Blocked(BlockReason::Symlink(path("x")));
-        for found in [link, Observation::CaseAlias(path("X"))] {
+        for found in [link, alias("X")] {
             let case = Case::default()
                 .wants("a", "x", "uno")
                 .sees("x", found.clone());
@@ -1105,9 +1154,40 @@ mod tests {
         assert_eq!(plan.notes[0].code, KEPT_EDITED);
     }
 
+    /// The disk has a file whose name only differs in case.
+    fn alias(real: &str) -> Observation {
+        alias_with(real, &[real], &[])
+    }
+
+    fn alias_with(real: &str, files: &[&str], folders: &[&str]) -> Observation {
+        Observation::CaseAlias {
+            real: path(real),
+            files: files.iter().map(|file| path(file)).collect(),
+            folders: folders.iter().map(|folder| path(folder)).collect(),
+        }
+    }
+
+    #[test]
+    fn renames_a_folder_only_if_all_of_it_disappears() {
+        let found = |files: &[&str]| alias_with("Docs", files, &["Docs"]);
+        let case = || {
+            let case = Case::default().wants("a", "docs/b", "dos");
+            case.created("Docs/a", "uno").sees("Docs/a", present("uno"))
+        };
+        let mut whole = case().sees("docs/b", found(&["Docs/a"]));
+        whole.folders.insert(path("Docs"));
+        assert_eq!(operations(&whole.plan()), ["-Docs/a", "+docs/b"]);
+        let mut shared = case().sees("docs/b", found(&["Docs/a", "Docs/mine"]));
+        shared.folders.insert(path("Docs"));
+        let blocked = BlockerReason::OtherCase(path("Docs"));
+        assert_eq!(shared.plan().blockers[0].reason, blocked);
+        let foreign = case().sees("docs/b", found(&["Docs/a"]));
+        assert_eq!(foreign.plan().blockers[0].reason, blocked);
+    }
+
     #[test]
     fn renames_when_only_case_changes() {
-        let alias = Observation::CaseAlias(path("Guide"));
+        let alias = alias("Guide");
         let case = Case::default()
             .wants("a", "guide", "dos")
             .sees("guide", alias.clone());

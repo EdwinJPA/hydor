@@ -1,37 +1,21 @@
 //! Looking at the destinations of a project.
 #![allow(clippy::unwrap_used, reason = "test helpers may panic")]
 
+mod support;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use hydor_core::id::{ContentHash, RelPath};
+use hydor_core::id::ContentHash;
 use hydor_core::reconcile::{BlockReason, Observation};
-use hydor_fs::observe::observe;
-
-fn path(text: &str) -> RelPath {
-    RelPath::parse(text).unwrap()
-}
+use hydor_fs::observe::{existing_folders, observe};
+use support::{link_folder, path, tells_case_apart};
 
 fn look(root: &Path, text: &str) -> Observation {
     let destination = path(text);
     let observed = observe(root, [&destination]).unwrap();
     observed.files[&destination].clone()
-}
-
-#[cfg(unix)]
-fn link_folder(target: &Path, link: &Path) {
-    std::os::unix::fs::symlink(target, link).unwrap();
-}
-
-#[cfg(windows)]
-fn link_folder(target: &Path, link: &Path) {
-    let made = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .args([link, target])
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "mklink /J failed");
 }
 
 #[test]
@@ -79,18 +63,40 @@ fn sees_names_that_only_differ_in_case() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("a/Docs")).unwrap();
     fs::write(root.path().join("a/Docs/Guide.md"), "x").unwrap();
-    let is_sensitive = !root.path().join("a/docs").exists();
-    for (wanted, real) in [
-        ("a/Docs/guide.md", "a/Docs/Guide.md"),
-        ("a/docs/Guide.md", "a/Docs/Guide.md"),
-        ("a/docs/new.md", "a/Docs"),
-        ("a/docs", "a/Docs"),
+    let folder = (
+        BTreeSet::from([path("a/Docs/Guide.md")]),
+        BTreeSet::from([path("a/Docs")]),
+    );
+    let file = (BTreeSet::from([path("a/Docs/Guide.md")]), BTreeSet::new());
+    for (wanted, real, (files, folders)) in [
+        ("a/Docs/guide.md", "a/Docs/Guide.md", &file),
+        ("a/docs/Guide.md", "a/Docs", &folder),
+        ("a/docs/new.md", "a/Docs", &folder),
+        ("a/docs", "a/Docs", &folder),
+        ("a/Docs/guide.md/x", "a/Docs/Guide.md", &file),
     ] {
-        let expected = if is_sensitive {
+        let expected = if tells_case_apart(root.path()) {
             Observation::Absent
         } else {
-            Observation::CaseAlias(path(real))
+            Observation::CaseAlias {
+                real: path(real),
+                files: files.clone(),
+                folders: folders.clone(),
+            }
         };
         assert_eq!(look(root.path(), wanted), expected, "{wanted}");
     }
+}
+
+#[test]
+fn a_folder_exists_only_with_its_name_and_without_links() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("a/Docs")).unwrap();
+    fs::create_dir(outside.path().join("x")).unwrap();
+    fs::write(root.path().join("file"), "x").unwrap();
+    link_folder(outside.path(), &root.path().join("link"));
+    let folders = ["a", "a/Docs", "a/docs", "file", "link", "link/x", "none"].map(path);
+    let found = existing_folders(root.path(), &folders).unwrap();
+    assert_eq!(found, BTreeSet::from([path("a"), path("a/Docs")]));
 }

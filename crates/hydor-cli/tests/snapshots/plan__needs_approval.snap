@@ -1,0 +1,17 @@
+---
+source: crates/hydor-cli/tests/plan.rs
+expression: run.stdout
+---
+claude (loose)
+  + .claude/skills/review/SKILL.md  p:skill/review
+
+Necesitan tu aprobación
+  p:skill/review  pide permiso por primera vez
+    ejecuta  (../pack/skills/review/SKILL.md:5)
+      │ hooks: {}
+    usa un campo que Hydor no conoce  (../pack/skills/review/SKILL.md:6)
+      │ nuevo: a\u{1b}
+    ejecuta  (../pack/skills/review/SKILL.md:8)
+      │ git status
+
+1 cambio; hydor.lock se actualiza; 1 recurso necesita tu aprobación

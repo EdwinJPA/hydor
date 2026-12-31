@@ -4,26 +4,37 @@ mod app;
 mod args;
 mod ui;
 
+use std::env;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+use etcetera::{BaseStrategy, choose_base_strategy};
 use hydor_core::diagnostic::Code;
+use hydor_core::trust::TrustRequest;
 use serde::Serialize;
 use tracing::level_filters::LevelFilter;
 
-use crate::app::Outcome;
+use crate::app::{Outcome, Place};
 use crate::args::{Cli, Command, Parsed};
 
 /// The command line has a mistake.
 pub const USAGE: Code = Code::new("cli.usage");
 /// `--force` names something that is not a destination of the project.
 pub const UNKNOWN_DESTINATION: Code = Code::new("cli.unknown_destination");
-/// A resource runs commands or widens permissions, and this version cannot ask for approval.
-pub const NEEDS_TRUST: Code = Code::new("target.claude.needs_trust");
+/// `--approve` names something that is not a resource of the project.
+pub const UNKNOWN_RESOURCE: Code = Code::new("cli.unknown_resource");
+/// There is no folder for the data of the user.
+pub const INVALID_DATA_FOLDER: Code = Code::new("cli.invalid_data_folder");
 
 /// Every code of this crate.
-pub const CODES: &[Code] = &[USAGE, UNKNOWN_DESTINATION, NEEDS_TRUST];
+pub const CODES: &[Code] = &[
+    USAGE,
+    UNKNOWN_DESTINATION,
+    UNKNOWN_RESOURCE,
+    INVALID_DATA_FOLDER,
+];
 
 /// Runs the command line and returns the exit code of the process.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
@@ -58,25 +69,53 @@ fn run_command(cli: &Cli) -> io::Result<u8> {
         json: cli.json,
         no_color: cli.no_color,
     };
-    let root = &cli.project;
+    let place = &Place {
+        root: cli.project.clone(),
+        data: data_folder(),
+    };
     match &cli.command {
         Command::Plan(options) => {
-            let outcome = app::plan::run(root, options.check, options.diff);
+            let outcome = app::plan::run(place, options.check, options.diff);
             shown.print(&outcome, ui::json::plan, ui::text::plan)
         }
         Command::Sync(options) => {
-            let outcome = app::sync::run(root, options.expect_plan.as_deref(), &options.force());
+            let color = shown.color(io::stderr().is_terminal());
+            let mut ask = |request: &TrustRequest| {
+                let answer =
+                    ui::trust::ask(request, &mut io::stdin().lock(), &mut io::stderr(), color);
+                answer.unwrap_or(false)
+            };
+            let has_person = io::stdin().is_terminal() && io::stderr().is_terminal();
+            let outcome = app::sync::run(
+                place,
+                app::sync::Options {
+                    expected_plan: options.expect_plan.as_deref(),
+                    force: &options.force(),
+                    approve: &options.approve,
+                    approve_all: options.yes,
+                    ask: (has_person && !cli.json).then_some(&mut ask),
+                },
+            );
             shown.print(&outcome, ui::json::sync, ui::text::sync)
         }
         Command::Status => {
-            let outcome = app::status::run(root);
+            let outcome = app::status::run(place);
             shown.print(&outcome, ui::json::status, ui::text::status)
         }
         Command::Clean(options) => {
-            let outcome = app::clean::run(root, options.force);
+            let outcome = app::clean::run(place, options.force);
             shown.print(&outcome, ui::json::clean, ui::text::clean)
         }
     }
+}
+
+/// Folder where Hydor keeps data of the user.
+fn data_folder() -> Option<PathBuf> {
+    let own = env::var_os("HYDOR_DATA_DIR").filter(|value| !value.is_empty());
+    own.map(PathBuf::from).or_else(|| {
+        let folders = choose_base_strategy().ok()?;
+        Some(folders.data_dir().join("hydor"))
+    })
 }
 
 fn start_log(verbose: u8) {

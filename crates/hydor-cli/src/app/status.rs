@@ -1,12 +1,10 @@
 //! `hydor status`: packs and situation of each resource.
 
-use std::path::Path;
-
 use hydor_core::id::ResourceId;
 use hydor_core::reconcile::{BlockerReason, Force, TargetPlan};
 
 use super::project::{Project, Sources, prepare, read_manifest};
-use super::{Exit, Outcome};
+use super::{Exit, Outcome, Place};
 
 /// Situation of a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,10 +16,10 @@ pub(crate) enum Situation {
 }
 
 /// Reads the situation of the project in a folder.
-pub(crate) fn run(root: &Path) -> Outcome<Project> {
+pub(crate) fn run(place: &Place) -> Outcome<Project> {
     let mut sources = Sources::default();
-    let project = read_manifest(root, &mut sources)
-        .and_then(|manifest| prepare(root, manifest, &Force::default(), &mut sources));
+    let project = read_manifest(&place.root, &mut sources)
+        .and_then(|manifest| prepare(place, manifest, &Force::default(), &mut sources));
     let mut outcome = match project {
         Ok(checked) => Outcome::finished(checked.value, checked.notes, Exit::Success),
         Err(diagnostics) => Outcome::failed(diagnostics),

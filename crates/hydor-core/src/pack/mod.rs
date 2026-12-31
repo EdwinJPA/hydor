@@ -248,13 +248,16 @@ pub fn is_reserved(path: &str) -> bool {
     RelPath::parse(path).is_ok_and(|path| reserved_component(&path).is_some())
 }
 
-/// Start of the folders that Claude Code reads on its own, such as `.claude-plugin`.
-const CONFIGURATION: &str = ".claude";
+/// Start of the names that Claude Code reads on its own, such as `.claude-plugin`, and of the
+/// temporary files of Hydor.
+const RESERVED_STARTS: &[&str] = &[".claude", ".hydor"];
 
 fn reserved_component(path: &RelPath) -> Option<&str> {
     let is_inside = |component: &&str| {
-        let start = component.get(..CONFIGURATION.len());
-        start.is_some_and(|start| start.eq_ignore_ascii_case(CONFIGURATION))
+        RESERVED_STARTS.iter().any(|reserved| {
+            let start = component.get(..reserved.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(reserved))
+        })
     };
     let is_file = |component: &&str| {
         ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"]
@@ -667,6 +670,8 @@ mod tests {
             ".claude/settings.json",
             "x/.CLAUDE/y",
             ".claude-plugin/plugin.json",
+            "docs/.hydor-0001.tmp",
+            ".Hydor/x",
             "docs/.Claude-Plugin/x",
         ] {
             let path = RelPath::parse(&format!("skills/review/{name}")).unwrap();

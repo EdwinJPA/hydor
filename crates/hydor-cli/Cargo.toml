@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+etcetera.workspace = true
 hydor-core.workspace = true
 hydor-fs.workspace = true
 hydor-source.workspace = true

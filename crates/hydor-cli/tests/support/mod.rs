@@ -75,7 +75,12 @@ impl Sandbox {
     }
 
     pub fn run(&self, args: &[&str]) -> Run {
-        run_in(&self.path("project"), args)
+        run_with(&self.path("project"), args, &self.data())
+    }
+
+    /// Folder of the user where Hydor keeps the approvals.
+    pub fn data(&self) -> PathBuf {
+        self.path("data")
     }
 
     /// Every file and folder of the project with its content.
@@ -105,10 +110,20 @@ impl Sandbox {
     }
 }
 
+/// Runs the binary with a folder of data that does not exist, so that it never uses the real one.
 pub fn run_in(folder: &Path, args: &[&str]) -> Run {
+    run_with(
+        folder,
+        args,
+        &std::env::temp_dir().join("hydor-tests-no-data"),
+    )
+}
+
+pub fn run_with(folder: &Path, args: &[&str], data: &Path) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_hydor"))
         .args(args)
         .current_dir(folder)
+        .env("HYDOR_DATA_DIR", data)
         .env_remove("NO_COLOR")
         .output()
         .unwrap();

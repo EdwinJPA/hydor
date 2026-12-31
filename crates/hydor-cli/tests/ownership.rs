@@ -116,10 +116,9 @@ fn forged_state_is_rejected() {
 fn forged_journal_is_rejected() {
     let sandbox = synced();
     sandbox.write("project/src/main.rs", "mío\n");
-    let hash = "sha256:".to_owned() + &"0".repeat(64);
     let journal = format!(
-        "\"pending\": {{\"plan_hash\": \"{hash}\", \"dirs\": [], \"files\": [{{\"path\": \"{MAIN}\", \
-         \"before\": null, \"after\": null, \"temp\": \"src/main.rs\", \"target\": \"claude\", \"record\": null}}]}}"
+        "\"pending\": {{\"dirs\": [], \"files\": [{{\"path\": \"{MAIN}\", \
+         \"after\": null, \"temp\": \"src/main.rs\", \"target\": \"claude\", \"record\": null}}]}}"
     );
     let state = sandbox
         .text(".hydor/state.json")

@@ -1,9 +1,10 @@
 //! Results as text.
 
 use hydor_core::reconcile::{FileOp, Plan, TargetPlan};
+use hydor_core::trust::TrustRequest;
 
-use super::diff;
 use super::style::{Color, paint, safe};
+use super::{diff, trust};
 use crate::app::plan;
 use crate::app::project::Project;
 use crate::app::status::{Situation, situation};
@@ -11,15 +12,15 @@ use crate::app::sync::Report;
 
 /// A plan and, if the user asked for it, its differences.
 pub(crate) fn plan(report: &plan::Report, color: bool) -> String {
-    let mut text = summary(&report.project, color);
+    let mut text = summary(&report.project, true, color);
     if let Some(replaced) = &report.replaced {
         text.push_str(&diff::render(&report.project.plan, replaced, color));
     }
     text
 }
 
-/// A plan, grouped by target and file.
-fn summary(project: &Project, color: bool) -> String {
+/// A plan, grouped by target and file, and the approvals that it needs if they are still missing.
+fn summary(project: &Project, asks: bool, color: bool) -> String {
     let mut text = String::new();
     let mut changes = 0;
     let mut blocked = 0;
@@ -30,6 +31,15 @@ fn summary(project: &Project, color: bool) -> String {
         changes += lines.iter().filter(|line| line.is_change).count();
         blocked += target.blockers.len();
     }
+    let requests: Vec<&TrustRequest> = project.plan.requests().filter(|_| asks).collect();
+    if !requests.is_empty() {
+        text.push_str("\nNecesitan tu aprobación\n");
+        text.extend(
+            requests
+                .iter()
+                .map(|request| trust::request(request, color)),
+        );
+    }
     text.push('\n');
     text.push_str(&match changes {
         0 => "Sin cambios".to_owned(),
@@ -39,6 +49,11 @@ fn summary(project: &Project, color: bool) -> String {
     if project.lock_changed {
         text.push_str("; hydor.lock se actualiza");
     }
+    text.push_str(&match requests.len() {
+        0 => String::new(),
+        1 => "; 1 recurso necesita tu aprobación".to_owned(),
+        many => format!("; {many} recursos necesitan tu aprobación"),
+    });
     text.push_str(match blocked {
         0 => "\n",
         1 => "; 1 destino bloqueado impide aplicar el plan\n",
@@ -49,9 +64,13 @@ fn summary(project: &Project, color: bool) -> String {
 
 /// A plan and whether it was applied.
 pub(crate) fn sync(report: &Report, color: bool) -> String {
-    let mut text = summary(&report.project, color);
+    let mut text = summary(&report.project, !report.applied, color);
     if report.applied && report.project.has_changes() {
         text.push_str("Aplicado\n");
+    }
+    let approved = report.project.plan.requests().count();
+    if report.applied && approved > 0 {
+        text.push_str(&format!("Recursos aprobados: {approved}\n"));
     }
     text
 }

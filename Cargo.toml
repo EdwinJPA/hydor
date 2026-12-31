@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+etcetera = "0.11.0"
 hydor-core = { path = "crates/hydor-core", version = "0.1.0" }
 hydor-fs = { path = "crates/hydor-fs", version = "0.1.0" }
 hydor-source = { path = "crates/hydor-source", version = "0.1.0" }

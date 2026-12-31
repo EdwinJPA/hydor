@@ -76,60 +76,50 @@ pub fn io_error(path: &RelPath, error: &io::Error) -> Diagnostic {
 }
 
 fn look(root: &Path, destination: &RelPath, folders: &mut Folders) -> io::Result<Observation> {
-    let mut real_parent: Option<RelPath> = None;
-    for parent in destination.parents() {
-        match metadata(root, &parent)? {
-            None => return Ok(real_parent.map_or(Observation::Absent, Observation::CaseAlias)),
-            Some(found) if found.is_symlink() => {
-                return Ok(Observation::Blocked(BlockReason::Symlink(parent)));
-            }
-            Some(found) if !found.is_dir() => {
-                return Ok(Observation::Blocked(BlockReason::ParentIsFile(parent)));
-            }
-            Some(_) => {
-                real_parent = real_parent.or(folders.other_case(root, &parent)?);
-            }
+    for part in destination.parents().chain([destination.clone()]) {
+        let Some(found) = metadata(root, &part)? else {
+            return Ok(Observation::Absent);
+        };
+        if found.is_symlink() {
+            return Ok(Observation::Blocked(BlockReason::Symlink(part)));
         }
-    }
-    let Some(found) = metadata(root, destination)? else {
-        return Ok(real_parent.map_or(Observation::Absent, Observation::CaseAlias));
-    };
-    if found.is_symlink() {
-        let reason = BlockReason::Symlink(destination.clone());
-        return Ok(Observation::Blocked(reason));
-    }
-    if let Some(real) = real_path(root, destination, folders)? {
-        return Ok(Observation::CaseAlias(real));
-    }
-    if found.is_dir() {
-        let mut files = BTreeSet::new();
-        let mut inside = BTreeSet::new();
-        list(root, destination, &mut files, &mut inside)?;
-        return Ok(Observation::Blocked(BlockReason::IsFolder {
-            files,
-            folders: inside,
-        }));
+        if let Some(real) = folders.other_case(root, &part)? {
+            let (files, folders) = contents(root, &real, &found)?;
+            return Ok(Observation::CaseAlias {
+                real,
+                files,
+                folders,
+            });
+        }
+        if part == *destination && found.is_dir() {
+            let (files, folders) = contents(root, &part, &found)?;
+            return Ok(Observation::Blocked(BlockReason::IsFolder {
+                files,
+                folders,
+            }));
+        }
+        if part != *destination && !found.is_dir() {
+            return Ok(Observation::Blocked(BlockReason::ParentIsFile(part)));
+        }
     }
     fs::read(root.join(destination.as_str()))
         .map(|bytes| Observation::Present(ContentHash::of(&bytes)))
 }
 
-/// Path with the names that the disk has, if any of them only differs in case.
-fn real_path(root: &Path, path: &RelPath, folders: &mut Folders) -> io::Result<Option<RelPath>> {
-    let mut real = String::new();
-    let mut differs = false;
-    for part in path.parents().chain([path.clone()]) {
-        let other = folders.other_case(root, &part)?;
-        differs |= other.is_some();
-        let name = other.unwrap_or(part);
-        let name = name.components().last().unwrap_or_default();
-        real = if real.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{real}/{name}")
-        };
+/// Files and folders at a path, which counts as one of them.
+fn contents(
+    root: &Path,
+    path: &RelPath,
+    found: &Metadata,
+) -> io::Result<(BTreeSet<RelPath>, BTreeSet<RelPath>)> {
+    let mut files = BTreeSet::new();
+    let mut folders = BTreeSet::new();
+    if found.is_dir() {
+        list(root, path, &mut files, &mut folders)?;
+    } else {
+        files.insert(path.clone());
     }
-    Ok(RelPath::parse(&real).ok().filter(|_| differs))
+    Ok((files, folders))
 }
 
 /// Everything inside a folder. A name that Hydor would not generate counts as the folder itself,
@@ -157,7 +147,7 @@ fn list(
     Ok(())
 }
 
-/// The folders of a list that exist and are not links.
+/// The folders of a list that exist with exactly that name and without any link on the way.
 ///
 /// # Errors
 ///
@@ -166,14 +156,25 @@ pub fn existing_folders<'a>(
     root: &Path,
     folders: impl IntoIterator<Item = &'a RelPath>,
 ) -> Result<BTreeSet<RelPath>, Diagnostic> {
+    let mut names = Folders::default();
     let mut existing = BTreeSet::new();
     for folder in folders {
-        let found = metadata(root, folder).map_err(|error| io_error(folder, &error))?;
-        if found.is_some_and(|found| found.is_dir()) {
+        let found = is_folder(root, folder, &mut names);
+        if found.map_err(|error| io_error(folder, &error))? {
             existing.insert(folder.clone());
         }
     }
     Ok(existing)
+}
+
+fn is_folder(root: &Path, path: &RelPath, names: &mut Folders) -> io::Result<bool> {
+    for part in path.parents().chain([path.clone()]) {
+        let found = metadata(root, &part)?;
+        if !found.is_some_and(|found| found.is_dir()) || names.other_case(root, &part)?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn metadata(root: &Path, path: &RelPath) -> io::Result<Option<Metadata>> {

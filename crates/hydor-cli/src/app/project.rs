@@ -15,13 +15,16 @@ use hydor_core::reconcile::{Current, Force, Mode, Plan, TargetPlan, reconcile};
 use hydor_core::select::assemble;
 use hydor_core::state::{Recovered, State, TargetState};
 use hydor_core::target::{DesiredState, Target};
+use hydor_core::trust::Approvals;
+use hydor_fs::approvals::ApprovalStore;
 use hydor_fs::observe::{existing_folders, observe};
 use hydor_fs::store::{LOCK_FILE, STATE_FILE, read};
 use hydor_source::path::read_path_pack;
 use hydor_target_claude::ClaudeTarget;
 use tracing::info;
 
-use crate::NEEDS_TRUST;
+use super::Place;
+use crate::INVALID_DATA_FOLDER;
 
 const MANIFEST_FILE: &str = "hydor.toml";
 /// Most bytes of all the packs of a project, which are read into memory.
@@ -44,6 +47,8 @@ pub(crate) struct Project {
     pub(crate) has_state: bool,
     pub(crate) lock: Lock,
     pub(crate) lock_changed: bool,
+    /// Where the approvals of the user are.
+    pub(crate) approvals: ApprovalStore,
 }
 
 /// Pack of a project.
@@ -128,10 +133,11 @@ pub(crate) fn read_manifest(
 
 /// Plan that removes everything that Hydor generated, or nothing if there is no state.
 pub(crate) fn prepare_clean(
-    root: &Path,
+    place: &Place,
     force: &Force,
     sources: &mut Sources,
-) -> Result<Option<(Plan, Recovered)>, Diagnostics> {
+) -> Result<Option<(Plan, Recovered, ApprovalStore)>, Diagnostics> {
+    let root = &place.root;
     let (recovered, has_state) = read_state(root, sources)?;
     if !has_state {
         return Ok(None);
@@ -139,26 +145,34 @@ pub(crate) fn prepare_clean(
     let mut targets = Vec::new();
     for target in TARGETS {
         let nothing = DesiredState::new("", Vec::new(), BTreeMap::new())?;
-        let plan = plan_target(root, *target, &nothing, &recovered, Mode::Clean, force)?;
+        let options = (Mode::Clean, force);
+        let nobody = Approvals::default();
+        let plan = plan_target(root, *target, &nothing, &recovered, options, &nobody)?;
         targets.push(plan);
     }
-    Ok(Some((Plan { targets }, recovered)))
+    Ok(Some((Plan { targets }, recovered, approval_store(place)?)))
 }
 
 /// Reads everything else and compares it.
 pub(crate) fn prepare(
-    root: &Path,
+    place: &Place,
     manifest: Checked<Manifest>,
     force: &Force,
     sources: &mut Sources,
 ) -> Result<Checked<Project>, Diagnostics> {
+    let root = &place.root;
     let mut findings = Findings::default();
     let manifest = keep(&mut findings, manifest);
     let old_lock = read_lock(root, sources)?;
     let (recovered, has_state) = read_state(root, sources)?;
+    let store = approval_store(place)?;
+    let approved = store.read()?;
 
     let start = Instant::now();
-    let read = keep(&mut findings, read_packs(root, &manifest, sources)?);
+    let read = keep(
+        &mut findings,
+        read_packs(root, &manifest, MAX_PROJECT_BYTES, sources)?,
+    );
     log(start, "packs");
 
     let start = Instant::now();
@@ -166,7 +180,8 @@ pub(crate) fn prepare(
     for id in &manifest.targets {
         for target in TARGETS.iter().filter(|target| target.id() == *id) {
             let desired = keep(&mut findings, render(*target, &read.ir, &manifest)?);
-            let plan = plan_target(root, *target, &desired, &recovered, Mode::Sync, force)?;
+            let options = (Mode::Sync, force);
+            let plan = plan_target(root, *target, &desired, &recovered, options, &approved)?;
             plan.notes
                 .iter()
                 .for_each(|note| findings.push(note.clone()));
@@ -174,11 +189,18 @@ pub(crate) fn prepare(
         }
     }
     log(start, "plan");
+    let plan = Plan { targets };
+    let missing = plan.requests().count();
+    let needed = plan.approvals().len();
+    info!(
+        "aprobaciones: {} vigentes, {missing} pendientes",
+        needed.saturating_sub(missing)
+    );
 
     let resources = read.ir.metas();
     let resources = resources.map(|meta| (meta.id.clone(), meta.description.clone()));
     findings.into_result(Some(Project {
-        plan: Plan { targets },
+        plan,
         packs: read.packs,
         resources: resources.collect(),
         state: recovered.state,
@@ -186,6 +208,7 @@ pub(crate) fn prepare(
         has_state,
         lock_changed: old_lock.as_ref() != Some(&read.lock),
         lock: read.lock,
+        approvals: store,
     }))
 }
 
@@ -245,6 +268,7 @@ struct ReadPacks {
 fn read_packs(
     root: &Path,
     manifest: &Manifest,
+    max_bytes: u64,
     sources: &mut Sources,
 ) -> Result<Checked<ReadPacks>, Diagnostics> {
     let mut findings = Findings::default();
@@ -257,7 +281,7 @@ fn read_packs(
         match read_source(root, name, source) {
             Ok(tree) => {
                 let size: u64 = sources.packs.iter().map(PackTree::size).sum();
-                if size + tree.size() > MAX_PROJECT_BYTES {
+                if size + tree.size() > max_bytes {
                     findings.push(
                         Diagnostic::error(
                             pack::LIMIT_EXCEEDED,
@@ -314,22 +338,20 @@ fn render(
 ) -> Result<Checked<DesiredState>, Diagnostics> {
     let defaults = TargetOptions::new();
     let options = manifest.options.get(&target.id()).unwrap_or(&defaults);
-    let mut findings = Findings::default();
-    let desired = findings.absorb(target.render(ir, options));
-    for (resource, grants) in desired.iter().flat_map(DesiredState::grants) {
-        for grant in grants {
-            findings.push(
-                Diagnostic::error(
-                    NEEDS_TRUST,
-                    format!("`{resource}` necesita permiso para: {}", grant.detail),
-                    "esta versión todavía no puede pedir permisos; quítalo del pack",
-                )
-                .with_resource(resource.clone())
-                .at(grant.location.clone()),
-            );
-        }
-    }
-    findings.into_result(desired)
+    target.render(ir, options)
+}
+
+/// Finds the approvals of the user for a project.
+fn approval_store(place: &Place) -> Result<ApprovalStore, Diagnostic> {
+    let folder = place.data.as_ref().filter(|folder| folder.is_absolute());
+    let folder = folder.ok_or_else(|| {
+        Diagnostic::error(
+            INVALID_DATA_FOLDER,
+            "no se sabe dónde guardar las aprobaciones",
+            "pon en `HYDOR_DATA_DIR` la ruta completa de una carpeta tuya",
+        )
+    })?;
+    ApprovalStore::new(folder, &place.root)
 }
 
 fn plan_target(
@@ -337,9 +359,10 @@ fn plan_target(
     target: &dyn Target,
     desired: &DesiredState,
     recovered: &Recovered,
-    mode: Mode,
-    force: &Force,
+    options: (Mode, &Force),
+    approvals: &Approvals,
 ) -> Result<TargetPlan, Diagnostics> {
+    let (mode, force) = options;
     let nothing = TargetState::default();
     let known = recovered.state.targets.get(target.id().as_str());
     let known = &known.unwrap_or(&nothing).files;
@@ -352,6 +375,37 @@ fn plan_target(
         observed: &observed,
         mode,
         force,
+        approvals,
     };
     Ok(reconcile(target.id(), desired, current))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn all_packs_together_have_a_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut size = 0;
+        for name in ["a", "b"] {
+            let text = format!("schema_version = 1\n[pack]\nname = \"{name}\"\n");
+            size += text.len() as u64;
+            fs::create_dir(folder.path().join(name)).unwrap();
+            fs::write(folder.path().join(name).join("hydor-pack.toml"), text).unwrap();
+        }
+        let source = SourceText {
+            file: MANIFEST_FILE.to_owned(),
+            text: "schema_version = 1\n[project]\ntargets = [\"claude\"]\n[sources]\na = { path = \"a\" }\nb = { path = \"b\" }\n".to_owned(),
+        };
+        let known = BTreeSet::from([ClaudeTarget.id()]);
+        let manifest = parse_manifest(&source, &known).unwrap().value;
+        let read = |max| read_packs(folder.path(), &manifest, max, &mut Sources::default());
+        assert!(read(size).is_ok());
+        let Err(errors) = read(size - 1) else {
+            unreachable!("it is over the limit")
+        };
+        assert_eq!(errors.as_slice()[0].code, pack::LIMIT_EXCEEDED);
+    }
 }

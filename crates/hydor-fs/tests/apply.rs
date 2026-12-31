@@ -5,32 +5,17 @@ mod support;
 
 use std::fs;
 use std::ops::ControlFlow;
-use std::path::Path;
 
 use hydor_core::id::ContentHash;
 use hydor_core::reconcile::PLAN_CHANGED;
 use hydor_core::state::Origin;
 use hydor_fs::apply::Stop;
-use support::{Project, path};
-
-#[cfg(unix)]
-fn link_folder(target: &Path, link: &Path) {
-    std::os::unix::fs::symlink(target, link).unwrap();
-}
-
-#[cfg(windows)]
-fn link_folder(target: &Path, link: &Path) {
-    let made = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .args([link, target])
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "mklink /J failed");
-}
+use hydor_fs::store::{ProjectLock, STATE_FILE, read};
+use support::{Project, link_file, link_folder, path, tells_case_apart};
 
 fn failure(result: Result<(), Stop>) -> (Option<String>, hydor_core::diagnostic::Code) {
     match result.unwrap_err() {
-        Stop::Failed { path, error } => (path.map(|path| path.to_string()), error.code),
+        Stop::Failed { path, error, .. } => (path.map(|path| path.to_string()), error.code),
         Stop::Interrupted => panic!("nobody interrupted it"),
     }
 }
@@ -204,8 +189,9 @@ fn never_writes_through_symlink() {
 fn state_folder_cannot_be_a_link() {
     let outside = tempfile::tempdir().unwrap();
     let project = Project::new();
+    let prepared = project.prepare(&[("out/a", "uno")]);
     link_folder(outside.path(), &project.root().join(".hydor"));
-    let result = project.sync(&[("out/a", "uno")]);
+    let result = project.apply(&prepared, &mut || ControlFlow::Continue(()));
     assert_eq!(failure(result).1, hydor_core::reconcile::BLOCKED_PATH);
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     assert_eq!(project.text("out/a"), None);
@@ -230,4 +216,150 @@ fn sets_and_keeps_permissions() {
         .sync(&[("out/a", "dos"), ("out/b.sh", "uno")])
         .unwrap();
     assert_eq!(mode("out/a"), 0o600);
+}
+
+#[test]
+fn links_in_the_state_folder_are_not_followed() {
+    for name in ["state.tmp", "lock.tmp"] {
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        fs::write(&victim, "mío").unwrap();
+        let project = Project::new();
+        fs::create_dir(project.root().join(".hydor")).unwrap();
+        link_file(&victim, &project.root().join(".hydor").join(name));
+        project.sync(&[("out/a", "uno")]).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "mío", "{name}");
+    }
+}
+
+#[test]
+fn state_and_lock_cannot_be_links() {
+    let outside = tempfile::tempdir().unwrap();
+    let project = Project::new();
+    let folder = project.root().join(".hydor");
+    fs::create_dir(&folder).unwrap();
+    fs::write(outside.path().join("state"), "{}").unwrap();
+    link_file(&outside.path().join("state"), &folder.join("state.json"));
+    link_file(&outside.path().join("none"), &folder.join("sync.lock"));
+    let blocked = hydor_core::reconcile::BLOCKED_PATH;
+    assert_eq!(read(project.root(), STATE_FILE).unwrap_err().code, blocked);
+    assert_eq!(
+        ProjectLock::acquire(project.root()).unwrap_err().code,
+        blocked
+    );
+    assert!(!outside.path().join("none").exists());
+}
+
+#[test]
+fn reading_through_a_linked_folder_is_rejected() {
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("state.json"), "{}").unwrap();
+    let project = Project::new();
+    link_folder(outside.path(), &project.root().join(".hydor"));
+    let error = read(project.root(), STATE_FILE).unwrap_err();
+    assert_eq!(error.code, hydor_core::reconcile::BLOCKED_PATH);
+}
+
+#[test]
+fn folders_behind_a_link_are_not_removed() {
+    let outside = tempfile::tempdir().unwrap();
+    let project = Project::new();
+    project.sync(&[("out/a/b/c", "uno")]).unwrap();
+    let folder = project.root().join("out").join("a");
+    fs::remove_dir_all(&folder).unwrap();
+    fs::create_dir(outside.path().join("b")).unwrap();
+    link_folder(outside.path(), &folder);
+    project.sync(&[]).unwrap();
+    assert!(outside.path().join("b").is_dir());
+    assert!(fs::symlink_metadata(&folder).unwrap().is_symlink());
+}
+
+#[test]
+fn a_failed_write_removes_the_folders_it_created() {
+    let project = Project::new();
+    let prepared = project.prepare(&[("out/a", "uno"), ("out/b/c", "dos")]);
+    let result = project.apply(&prepared, &mut || {
+        if project.tree().iter().any(|name| name.starts_with("out/b/")) {
+            fs::remove_dir_all(project.root().join("out/b")).unwrap();
+            fs::create_dir(project.root().join("out/b")).unwrap();
+        }
+        ControlFlow::Continue(())
+    });
+    assert!(result.is_err());
+    let left: Vec<String> = project.tree().into_iter().collect();
+    assert_eq!(left, ["out/", "out/a"]);
+}
+
+/// Names of the files and folders after changing one set of files for another.
+fn renamed(from: &str, to: &str, mine: Option<&str>) -> (Project, bool) {
+    let project = Project::new();
+    project.sync(&[(from, "uno")]).unwrap();
+    if let Some(mine) = mine {
+        project.write(mine, "mío");
+    }
+    let is_blocked = project.prepare(&[(to, "dos")]).plan.is_blocked();
+    if !is_blocked {
+        project.sync(&[(to, "dos")]).unwrap();
+    }
+    (project, is_blocked)
+}
+
+#[test]
+fn changes_the_case_of_a_folder() {
+    for (from, to) in [
+        ("out/Docs/a", "out/docs/a"),
+        ("out/Docs/a", "out/docs/b"),
+        ("out/Docs", "out/docs/a"),
+        ("out/Docs/a", "out/docs"),
+        ("out/Docs/Sub/a", "out/docs/sub/a"),
+    ] {
+        let (project, is_blocked) = renamed(from, to, None);
+        assert!(!is_blocked, "{from} -> {to}");
+        assert!(
+            project.tree().contains(to),
+            "{from} -> {to}: {:?}",
+            project.tree()
+        );
+        assert_eq!(project.text(to).as_deref(), Some("dos"));
+        project.sync(&[]).unwrap();
+        assert!(
+            project.tree().is_empty(),
+            "{from} -> {to}: {:?}",
+            project.tree()
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_stays_cannot_change_its_case() {
+    let folder = tempfile::tempdir().unwrap();
+    let (project, is_blocked) = renamed("out/Docs/a", "out/docs/a", Some("out/Docs/mine"));
+    assert_eq!(is_blocked, !tells_case_apart(folder.path()));
+    assert_eq!(project.text("out/Docs/mine").as_deref(), Some("mío"));
+    if is_blocked {
+        assert_eq!(project.text("out/Docs/a").as_deref(), Some("uno"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn waits_for_a_file_that_another_program_has_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+    let project = Project::new();
+    project.sync(&[("out/a", "uno"), ("out/b", "uno")]).unwrap();
+    let mut options = fs::OpenOptions::new();
+    options.read(true).share_mode(1);
+    let open = |file: &str| options.open(project.root().join(file)).unwrap();
+    let busy = [open("out/a"), open("out/b")];
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(busy);
+    });
+    project.sync(&[("out/a", "dos")]).unwrap();
+    release.join().unwrap();
+    assert_eq!(
+        (project.text("out/a").as_deref(), project.text("out/b")),
+        (Some("dos"), None)
+    );
 }

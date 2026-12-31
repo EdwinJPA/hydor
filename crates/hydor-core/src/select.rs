@@ -49,14 +49,14 @@ pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics> {
         let references = agent.skills.iter();
         let references = references
             .filter_map(|raw| own.keep(find(raw, &agent.meta.id, ResourceKind::Skill, &skills)));
-        let resolved = Agent {
-            skills: references.collect(),
-            prompt: agent.prompt.clone(),
-            model: agent.model.clone(),
-            meta: agent.meta.clone(),
-        };
+        let references = references.collect();
         findings.absorb_for(own, &agent.meta.id);
-        resolved
+        Agent {
+            meta: agent.meta,
+            prompt: agent.prompt,
+            model: agent.model,
+            skills: references,
+        }
     };
     ir.agents = agents.into_iter().map(resolve).collect();
     ir.rules.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
@@ -106,6 +106,9 @@ fn find(
     }
 }
 
+/// Most typos between a name and the one suggested. Names only have one byte per letter.
+const MAX_TYPOS: usize = 2;
+
 fn unresolved(
     raw: &RawRef,
     name: &str,
@@ -114,8 +117,9 @@ fn unresolved(
 ) -> Diagnostic {
     let similar = known
         .iter()
+        .filter(|id| id.name.as_str().len().abs_diff(name.len()) <= MAX_TYPOS)
         .map(|id| (distance(id.name.as_str(), name), id))
-        .filter(|(distance, _)| *distance <= 2)
+        .filter(|(distance, _)| *distance <= MAX_TYPOS)
         .min();
     let help = match similar {
         Some((_, id)) => format!("¿querías decir `{id}`?"),

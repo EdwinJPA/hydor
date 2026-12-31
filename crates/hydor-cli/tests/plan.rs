@@ -100,14 +100,13 @@ fn plan_leaves_project_untouched() {
 }
 
 #[test]
-fn resources_with_grants_are_rejected() {
+fn shows_what_needs_an_approval() {
     let sandbox = Sandbox::new();
-    let text = "---\ndescription: x\nextensions:\n  claude:\n    hooks: {}\n---\n!`git status`\n";
+    let text = "---\ndescription: x\nextensions:\n  claude:\n    hooks: {}\n    nuevo: \"a\\e\"\n---\n!`git status`\n";
     sandbox.write("pack/skills/review/SKILL.md", text);
-    let run = sandbox.run(&["plan", "--json"]);
-    let expected = vec!["target.claude.needs_trust".to_owned(); 2];
-    assert_eq!((run.code, run.codes()), (1, expected));
-    assert_eq!(run.json()["diagnostics"][1]["location"]["line"], 7);
+    let run = sandbox.run(&["plan"]);
+    assert_eq!(run.code, 0);
+    insta::assert_snapshot!("needs_approval", run.stdout);
 }
 
 #[test]

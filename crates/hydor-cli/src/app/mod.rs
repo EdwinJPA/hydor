@@ -7,9 +7,19 @@ pub(crate) mod status;
 pub(crate) mod sync;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use hydor_core::diagnostic::{Code, Diagnostic, Diagnostics};
 use hydor_core::reconcile::PLAN_CHANGED;
+
+/// Folders that a command works with.
+#[derive(Debug, Clone)]
+pub(crate) struct Place {
+    /// Root of the project.
+    pub(crate) root: PathBuf,
+    /// Where Hydor keeps data of the user, if there is such a folder.
+    pub(crate) data: Option<PathBuf>,
+}
 
 /// Result of a command.
 #[derive(Debug)]

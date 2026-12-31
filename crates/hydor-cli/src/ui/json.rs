@@ -5,6 +5,8 @@ use std::io;
 use hydor_core::diagnostic::{Diagnostic, Severity};
 use hydor_core::id::is_invisible;
 use hydor_core::reconcile::{Action, Blocker, Change, FileOp, KeptReason, Plan, TargetPlan};
+use hydor_core::target::GrantKind;
+use hydor_core::trust::{TrustReason, TrustRequest};
 use serde::Serialize;
 
 use crate::app::Outcome;
@@ -75,8 +77,20 @@ struct ChangeView {
     resource_name: String,
     pack: String,
     description: Option<String>,
-    trust: Option<()>,
+    trust: Option<TrustView>,
     operations: Vec<OperationView>,
+}
+
+#[derive(Serialize)]
+struct TrustView {
+    reason: &'static str,
+    grants: Vec<GrantView>,
+}
+
+#[derive(Serialize)]
+struct GrantView {
+    kind: &'static str,
+    detail: String,
 }
 
 #[derive(Serialize)]
@@ -220,7 +234,9 @@ fn plan_view(project: &Project, replaced: Option<&Replaced>) -> PlanView {
                 Action::Update => summary.update += 1,
                 Action::Delete => summary.delete += 1,
                 Action::Adopt => summary.adopt += 1,
+                Action::Approve => {}
             }
+            summary.requires_trust += usize::from(change.trust.is_some());
         }
     }
     let targets = project.plan.targets.iter();
@@ -254,16 +270,35 @@ fn change_view(change: &Change, project: &Project, replaced: Option<&Replaced>) 
             Action::Update => "update",
             Action::Delete => "delete",
             Action::Adopt => "adopt",
+            Action::Approve => "approve",
         },
         resource: change.resource.to_string(),
         resource_kind: change.resource.kind.as_str(),
         resource_name: change.resource.name.to_string(),
         pack: change.resource.pack.to_string(),
         description: project.resources.get(&change.resource).cloned().flatten(),
-        trust: None,
+        trust: change.trust.as_ref().map(trust_view),
         operations: operations
             .map(|operation| operation_view(operation, replaced))
             .collect(),
+    }
+}
+
+fn trust_view(request: &TrustRequest) -> TrustView {
+    let grants = request.grants.iter().map(|grant| GrantView {
+        kind: match grant.kind {
+            GrantKind::RunsCommand => "runs_command",
+            GrantKind::WidensPermissions => "widens_permissions",
+            GrantKind::UnknownField => "unknown_field",
+        },
+        detail: grant.detail.clone(),
+    });
+    TrustView {
+        reason: match request.reason {
+            TrustReason::New => "new",
+            TrustReason::Changed => "changed",
+        },
+        grants: grants.collect(),
     }
 }
 

@@ -102,6 +102,12 @@ pub(crate) struct CleanArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct SyncArgs {
+    /// Aprueba todo lo que ejecuta comandos o amplía permisos, sin preguntar
+    #[arg(long)]
+    pub(crate) yes: bool,
+    /// Aprueba este recurso, por ejemplo harness:skill/review; se puede repetir
+    #[arg(long, value_name = "ID", action = ArgAction::Append)]
+    pub(crate) approve: Vec<String>,
     /// Falla si el plan actual no tiene este hash
     #[arg(long, value_name = "HASH")]
     pub(crate) expect_plan: Option<String>,

@@ -10,6 +10,7 @@ use hydor_core::reconcile::{
 };
 use hydor_core::state::{Origin, Record};
 use hydor_core::target::{Artifact, DesiredState, Visibility};
+use hydor_core::trust::Approvals;
 use proptest::prelude::*;
 
 const PATHS: [&str; 6] = ["out/a", "out/a/c", "out/b", "out/d/e", "out/d/f", "out/d"];
@@ -127,6 +128,7 @@ impl Project {
             observed: &observed,
             mode,
             force: &Force::default(),
+            approvals: &Approvals::default(),
         };
         let plan = reconcile(TargetId::new("test"), &desired, current);
         if !plan.blockers.is_empty() {

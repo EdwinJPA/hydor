@@ -3,11 +3,13 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
+use std::thread;
 
 use hydor_core::diagnostic::{Code, Diagnostic};
 
 use hydor_core::reconcile::BLOCKED_PATH;
 
+use crate::atomic;
 use crate::observe::IO;
 
 /// Folder of Hydor in the project.
@@ -16,6 +18,10 @@ pub const FOLDER: &str = ".hydor";
 pub const STATE_FILE: &str = ".hydor/state.json";
 /// Held while a run changes the project.
 const SYNC_FILE: &str = ".hydor/sync.lock";
+/// Next state, before it takes the place of the other one.
+pub(crate) const STATE_TEMP: &str = ".hydor/state.tmp";
+/// Next lock, before it takes the place of the other one.
+pub(crate) const LOCK_TEMP: &str = ".hydor/lock.tmp";
 /// Exact content of the packs.
 pub const LOCK_FILE: &str = "hydor.lock";
 
@@ -31,21 +37,32 @@ pub const CODES: &[Code] = &[LOCKED];
 ///
 /// Fails if it exists and cannot be read, or is a link: its content could be of another project.
 pub fn read(root: &Path, path: &str) -> Result<Option<Vec<u8>>, Diagnostic> {
-    let full = root.join(path);
-    if fs::symlink_metadata(&full).is_ok_and(|metadata| metadata.is_symlink()) {
-        return Err(Diagnostic::error(
-            BLOCKED_PATH,
-            format!("`{path}` es un enlace simbólico"),
-            "sustitúyelo por el archivo real",
-        ));
-    }
-    match fs::read(full) {
+    check_links(root, path)?;
+    match fs::read(root.join(path)) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Diagnostic::error(
             IO,
             format!("no se puede leer `{path}`: {error}"),
             "comprueba sus permisos",
+        )),
+    }
+}
+
+/// Checks that no link leads a path of the project somewhere else.
+fn check_links(root: &Path, path: &str) -> Result<(), Diagnostic> {
+    let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+    let mut parts = folders.chain([path]);
+    let link = parts.find(|part| {
+        let found = fs::symlink_metadata(root.join(part));
+        found.is_ok_and(|found| found.is_symlink())
+    });
+    match link {
+        None => Ok(()),
+        Some(link) => Err(Diagnostic::error(
+            BLOCKED_PATH,
+            format!("`{link}` es un enlace"),
+            "sustitúyelo por el archivo o la carpeta real",
         )),
     }
 }
@@ -89,31 +106,95 @@ impl ProjectLock {
     ///
     /// Fails if another process has it or the file cannot be created.
     pub fn acquire(root: &Path) -> Result<Self, Diagnostic> {
-        check_folder(root)?;
-        let open = fs::create_dir_all(root.join(FOLDER)).and_then(|()| {
-            let mut options = OpenOptions::new();
-            options.create(true).truncate(false).write(true);
-            options.open(root.join(SYNC_FILE))
-        });
-        let file = open.map_err(|error| write_error(SYNC_FILE, &error))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { file }),
-            Err(TryLockError::WouldBlock) => Err(Diagnostic::error(
+        let locked = || {
+            Diagnostic::error(
                 LOCKED,
                 "otra ejecución de Hydor está cambiando este proyecto",
                 "espera a que termine y repite la orden",
-            )),
-            Err(TryLockError::Error(error)) => Err(write_error(SYNC_FILE, &error)),
+            )
+        };
+        let mut failure = locked();
+        for _ in 0..ATTEMPTS {
+            check_folder(root)?;
+            check_links(root, SYNC_FILE)?;
+            let file = match open(root) {
+                Ok(file) => file,
+                Err(error) if was_removed(&error) => continue,
+                Err(error) if atomic::is_busy(&error) => {
+                    failure = write_error(SYNC_FILE, &error);
+                    thread::sleep(atomic::PAUSE);
+                    continue;
+                }
+                Err(error) => return Err(write_error(SYNC_FILE, &error)),
+            };
+            match file.try_lock() {
+                Ok(()) if is_deleted(&file) => {}
+                Ok(()) => return Ok(Self { file }),
+                Err(TryLockError::WouldBlock) => return Err(locked()),
+                Err(TryLockError::Error(error)) => return Err(write_error(SYNC_FILE, &error)),
+            }
         }
+        Err(failure)
     }
 
-    /// Gives it back and removes the folder of Hydor if it holds nothing else. If another run
-    /// starts in between, the folder is not empty and it stays.
+    /// Gives it back. If there is no state, it also removes what Hydor left in its folder, and the
+    /// folder if it is empty.
     pub fn release(self, root: &Path) {
-        drop(self.file);
-        if !root.join(STATE_FILE).exists() {
-            let removed = fs::remove_file(root.join(SYNC_FILE));
-            let _ = removed.and_then(|()| fs::remove_dir(root.join(FOLDER)));
+        if root.join(STATE_FILE).exists() {
+            return;
         }
+        for temp in [STATE_TEMP, LOCK_TEMP] {
+            let _ = fs::remove_file(root.join(temp));
+        }
+        self.remove(&root.join(SYNC_FILE));
+        let _ = fs::remove_dir(root.join(FOLDER));
     }
+
+    /// Whoever had already opened the file finds out that it was deleted.
+    #[cfg(unix)]
+    fn remove(self, file: &Path) {
+        let _ = fs::remove_file(file);
+        drop(self.file);
+    }
+
+    /// It cannot be deleted while somebody has it open, so whoever takes it next keeps it.
+    #[cfg(not(unix))]
+    fn remove(self, file: &Path) {
+        drop(self.file);
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// Whether another run removed the folder at the same time. If it could not be created because it
+/// exists, it is no longer there: [`check_folder`] rejects anything else.
+fn was_removed(error: &io::Error) -> bool {
+    let kinds = [io::ErrorKind::NotFound, io::ErrorKind::AlreadyExists];
+    kinds.contains(&error.kind())
+}
+
+/// Times that a run tries to take the lock while others delete it.
+const ATTEMPTS: u32 = 5;
+
+fn open(root: &Path) -> io::Result<File> {
+    fs::create_dir_all(root.join(FOLDER))?;
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ_AND_WRITE_BUT_NOT_DELETE: u32 = 1 | 2;
+        options.share_mode(READ_AND_WRITE_BUT_NOT_DELETE);
+    }
+    options.open(root.join(SYNC_FILE))
+}
+
+#[cfg(unix)]
+fn is_deleted(file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().is_ok_and(|metadata| metadata.nlink() == 0)
+}
+
+#[cfg(not(unix))]
+fn is_deleted(_file: &File) -> bool {
+    false
 }

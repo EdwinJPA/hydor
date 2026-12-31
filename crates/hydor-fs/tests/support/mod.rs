@@ -18,6 +18,7 @@ use hydor_core::manifest::TargetOptions;
 use hydor_core::reconcile::{Current, Force, Mode, Plan, reconcile};
 use hydor_core::state::{Recovered, State};
 use hydor_core::target::{Artifact, DesiredState, Target, Visibility};
+use hydor_core::trust::Approvals;
 use hydor_fs::apply::{Job, Stop, apply_until};
 use hydor_fs::observe::{existing_folders, observe};
 use hydor_fs::store::{STATE_FILE, read};
@@ -128,6 +129,7 @@ impl Project {
             observed: &observed,
             mode: Mode::Sync,
             force: &Force::default(),
+            approvals: &Approvals::default(),
         };
         let plan = Plan {
             targets: vec![reconcile(TargetId::new("out"), &desired, current)],
@@ -146,6 +148,7 @@ impl Project {
             state: &prepared.recovered.state,
             temps: &prepared.recovered.temps,
             lock: Some("lock\n"),
+            approvals: None,
         };
         apply_until(job, checkpoint)
     }
@@ -177,4 +180,37 @@ impl Project {
         found.retain(|name| !name.starts_with(".hydor/") && name != "hydor.lock");
         found
     }
+}
+
+#[cfg(unix)]
+pub fn link_folder(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
+pub fn link_folder(target: &Path, link: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([link, target])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "mklink /J failed");
+}
+
+#[cfg(unix)]
+pub fn link_file(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
+pub fn link_file(target: &Path, link: &Path) {
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+}
+
+/// Whether the disk tells apart names that only differ in case.
+pub fn tells_case_apart(folder: &Path) -> bool {
+    fs::write(folder.join("probe"), "").unwrap();
+    let apart = !folder.join("PROBE").exists();
+    fs::remove_file(folder.join("probe")).unwrap();
+    apart
 }

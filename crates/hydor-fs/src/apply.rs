@@ -12,11 +12,15 @@ use hydor_core::id::RelPath;
 use hydor_core::reconcile::{FileOp, Observation, PLAN_CHANGED, Plan, TargetPlan};
 use hydor_core::state::{Created, Journal, JournalFile, State, TargetState, temp_name};
 
+use hydor_core::trust::Approvals;
 use tracing::debug;
 
+use crate::approvals::ApprovalStore;
 use crate::atomic;
-use crate::observe::{io_error, observe};
-use crate::store::{FOLDER, LOCK_FILE, STATE_FILE, check_folder, write_error};
+use crate::observe::{existing_folders, io_error, observe};
+use crate::store::{
+    FOLDER, LOCK_FILE, LOCK_TEMP, STATE_FILE, STATE_TEMP, check_folder, write_error,
+};
 
 /// Everything needed to apply a plan.
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +35,8 @@ pub struct Job<'a> {
     pub temps: &'a [RelPath],
     /// Text of `hydor.lock`, unless it stays as it is.
     pub lock: Option<&'a str>,
+    /// What the user approves, and where to store it once the plan is applied.
+    pub approvals: Option<(&'a ApprovalStore, &'a Approvals)>,
 }
 
 /// Why a plan was not completely applied. What was done is registered.
@@ -40,6 +46,8 @@ pub enum Stop {
     Failed {
         /// Destination of the operation, if it was one.
         path: Option<RelPath>,
+        /// Destinations of the operations that were done before.
+        completed: BTreeSet<RelPath>,
         /// What happened.
         error: Box<Diagnostic>,
     },
@@ -66,19 +74,25 @@ pub fn apply_until(
     checkpoint: &mut dyn FnMut() -> ControlFlow<()>,
 ) -> Result<(), Stop> {
     let steps = Steps::new(job)?;
-    let done = steps.run(checkpoint);
-    if let Err(Stop::Failed { .. }) = &done {
-        steps.save(&steps.partial_state())?;
+    let mut done = steps.run(checkpoint);
+    if let Err(Stop::Failed { completed, .. }) = &mut done {
+        *completed = steps.completed();
+        let state = steps.partial_state();
+        steps.remove_folders(&steps.folders, &state.targets)?;
+        steps.save(&state)?;
     }
     done?;
+    if let Some((store, approvals)) = job.approvals {
+        store
+            .write(approvals)
+            .map_err(|error| failed(None, error))?;
+        step(checkpoint)?;
+    }
     if let Some(lock) = job.lock {
         replace(job.root, LOCK_FILE, LOCK_TEMP, lock)?;
     }
     step(checkpoint)
 }
-
-const STATE_TEMP: &str = ".hydor/state.tmp";
-const LOCK_TEMP: &str = ".hydor/lock.tmp";
 
 fn step(checkpoint: &mut dyn FnMut() -> ControlFlow<()>) -> Result<(), Stop> {
     match checkpoint() {
@@ -90,6 +104,7 @@ fn step(checkpoint: &mut dyn FnMut() -> ControlFlow<()>) -> Result<(), Stop> {
 fn failed(path: Option<&RelPath>, error: Diagnostic) -> Stop {
     Stop::Failed {
         path: path.cloned(),
+        completed: BTreeSet::new(),
         error: Box::new(error),
     }
 }
@@ -103,6 +118,8 @@ struct Steps<'a> {
     job: Job<'a>,
     /// Deletions first, so that a file can take the place of a folder and the other way around.
     operations: Vec<(&'a TargetPlan, &'a FileOp, Option<RelPath>)>,
+    /// Folders that Hydor created before and that still hold something of it.
+    created: BTreeSet<RelPath>,
     /// Folders that must be created, from the root.
     folders: BTreeSet<RelPath>,
     completed: Cell<usize>,
@@ -117,33 +134,51 @@ impl<'a> Steps<'a> {
         }
         operations.sort_by_key(|(_, operation, _)| (is_write(operation), operation.path()));
 
-        let mut folders = BTreeSet::new();
+        let writes = operations.iter().map(|(_, operation, _)| *operation);
+        let writes = writes.filter(|operation| is_write(operation));
+        let parents: BTreeSet<RelPath> = writes
+            .flat_map(|operation| operation.path().parents())
+            .collect();
+        let mut steps = Self {
+            job,
+            operations,
+            created: BTreeSet::new(),
+            folders: BTreeSet::new(),
+            completed: Cell::new(0),
+        };
+        steps.remove_old_temps()?;
+        steps.remove_folders(&job.state.created.dirs, &job.state.targets)?;
+        let kept = parents_of_records(&job.state.targets);
+        steps.created = job
+            .state
+            .created
+            .dirs
+            .intersection(&kept)
+            .cloned()
+            .collect();
+        let existing = existing_folders(job.root, &parents).map_err(|error| failed(None, error))?;
+        steps.folders = parents.difference(&existing).cloned().collect();
+        steps.name_temps();
+        Ok(steps)
+    }
+
+    fn name_temps(&mut self) {
         let mut number = 0;
-        for (_, operation, temp) in &mut operations {
+        for (_, operation, temp) in &mut self.operations {
             if !is_write(operation) {
                 continue;
             }
-            let path = operation.path();
-            let missing = |folder: &RelPath| !job.root.join(folder.as_str()).is_dir();
-            folders.extend(path.parents().filter(missing));
             *temp = loop {
                 number += 1;
-                let name = temp_name(path, number);
-                let is_free =
-                    |name: &RelPath| fs::symlink_metadata(job.root.join(name.as_str())).is_err();
+                let name = temp_name(operation.path(), number);
+                let is_free = |name: &RelPath| {
+                    fs::symlink_metadata(self.job.root.join(name.as_str())).is_err()
+                };
                 if name.as_ref().is_none_or(is_free) {
                     break name;
                 }
             };
         }
-        let steps = Self {
-            job,
-            operations,
-            folders,
-            completed: Cell::new(0),
-        };
-        steps.remove_old_temps()?;
-        Ok(steps)
     }
 
     fn run(&self, checkpoint: &mut dyn FnMut() -> ControlFlow<()>) -> Result<(), Stop> {
@@ -164,7 +199,7 @@ impl<'a> Steps<'a> {
             self.completed.set(self.completed.get() + 1);
             step(checkpoint)?;
         }
-        self.remove_folders();
+        self.remove_folders(&self.created, &self.final_targets())?;
         step(checkpoint)?;
         for (_, operation, temp) in &self.operations {
             if let (
@@ -235,21 +270,30 @@ impl<'a> Steps<'a> {
                 _ => {}
             }
         }
-        let written = atomic::write_temp(&self.full(temp), &self.full(path), bytes, executable);
-        written.inspect_err(|_| {
-            let _ = fs::remove_file(self.full(temp));
-        })
+        atomic::write_temp(&self.full(temp), &self.full(path), bytes, executable)
     }
 
-    /// Removes the folders that Hydor created and that hold nothing anymore, from the deepest.
-    /// One that is not empty holds something of the user, and it stays.
-    fn remove_folders(&self) {
-        let needed = parents_of_records(&self.final_targets());
-        for folder in self.job.state.created.dirs.iter().rev() {
-            if !needed.contains(folder) {
-                let _ = fs::remove_dir(self.full(folder));
-            }
+    /// Removes, from the deepest, the folders of a list that hold no file of these targets. One
+    /// that is not empty holds something of the user, and it stays. So does one behind a link.
+    fn remove_folders(
+        &self,
+        folders: &BTreeSet<RelPath>,
+        targets: &BTreeMap<String, TargetState>,
+    ) -> Result<(), Stop> {
+        let needed = parents_of_records(targets);
+        let unneeded = folders.difference(&needed);
+        let existing = existing_folders(self.job.root, unneeded);
+        for folder in existing.map_err(|error| failed(None, error))?.iter().rev() {
+            let _ = fs::remove_dir(self.full(folder));
         }
+        Ok(())
+    }
+
+    /// Destinations of the operations done so far.
+    fn completed(&self) -> BTreeSet<RelPath> {
+        let done = self.operations[..self.completed.get()].iter();
+        done.map(|(_, operation, _)| operation.path().clone())
+            .collect()
     }
 
     fn remove_old_temps(&self) -> Result<(), Stop> {
@@ -292,7 +336,7 @@ impl<'a> Steps<'a> {
         }
         targets.retain(|_, state| !state.files.is_empty());
         let needed = parents_of_records(&targets);
-        let created = self.job.state.created.dirs.union(&self.folders);
+        let created = self.created.union(&self.folders);
         let created = created.filter(|folder| needed.contains(folder)).cloned();
         let dirs = created.collect();
         State::new(targets, Created { dirs })
@@ -304,7 +348,6 @@ impl<'a> Steps<'a> {
             let record = plan.records.get(path).filter(|_| is_write(operation));
             JournalFile {
                 path: path.clone(),
-                before: operation.before(),
                 after: record.map(|record| record.hash),
                 temp: temp.clone(),
                 target: plan.target.to_string(),
@@ -312,11 +355,12 @@ impl<'a> Steps<'a> {
             }
         });
         let journal = Journal {
-            plan_hash: self.job.plan.hash(),
             files: files.collect(),
             dirs: self.folders.clone(),
         };
-        self.job.state.clone().with_journal(journal)
+        let mut state = self.job.state.clone();
+        state.created.dirs.clone_from(&self.created);
+        state.with_journal(journal)
     }
 
     /// Writes the state, or deletes it if there is nothing to register.

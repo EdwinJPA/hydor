@@ -75,8 +75,6 @@ pub struct Created {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Journal {
-    /// Plan being applied.
-    pub plan_hash: ContentHash,
     /// Every file that it touches.
     pub files: Vec<JournalFile>,
     /// Folders that it creates.
@@ -89,8 +87,6 @@ pub struct Journal {
 pub struct JournalFile {
     /// Destination.
     pub path: RelPath,
-    /// Content before touching it, or nothing.
-    pub before: Option<ContentHash>,
     /// Content after touching it, or nothing.
     pub after: Option<ContentHash>,
     /// Temporary file next to it.
@@ -344,10 +340,9 @@ mod tests {
         }
     }
 
-    fn step(file: &str, before: Option<&str>, after: Option<&str>) -> JournalFile {
+    fn step(file: &str, after: Option<&str>) -> JournalFile {
         JournalFile {
             path: path(file),
-            before: before.map(hash),
             after: after.map(hash),
             temp: after.and_then(|_| temp_name(&path(file), 1)),
             target: "fake".into(),
@@ -370,7 +365,6 @@ mod tests {
                 dirs: BTreeSet::from([path("out")]),
             },
             pending: Some(Journal {
-                plan_hash: hash("plan"),
                 files: pending,
                 dirs: BTreeSet::from([path("out/new")]),
             }),
@@ -392,7 +386,7 @@ mod tests {
 
     #[test]
     fn state_round_trips() {
-        let step = step("out/new/b", None, Some("dos"));
+        let step = step("out/new/b", Some("dos"));
         let state = state(&[("out/a", "uno")], vec![step]);
         assert_eq!(parse(state.to_json().unwrap()).unwrap(), state);
     }
@@ -434,14 +428,14 @@ mod tests {
             state
         };
         let with_temp = |temp: &str| {
-            let mut step = step("out/a", None, Some("x"));
+            let mut step = step("out/a", Some("x"));
             step.temp = Some(path(temp));
             pending(step)
         };
         for valid in [
             registered("out/a"),
             with_temp("out/.hydor-0012.tmp"),
-            pending(step("out/a", Some("x"), None)),
+            pending(step("out/a", None)),
         ] {
             assert!(parse(valid.to_json().unwrap()).is_ok(), "{valid:?}");
         }
@@ -450,7 +444,7 @@ mod tests {
         for foreign in [
             registered("CLAUDE.md"),
             registered("src/main.rs"),
-            pending(step("src/main.rs", Some("x"), None)),
+            pending(step("src/main.rs", None)),
             with_temp("src/main.rs"),
             with_temp("out/main.rs"),
             with_temp("out/x/.hydor-0001.tmp"),
@@ -474,13 +468,13 @@ mod tests {
     #[test]
     fn recovers_each_step() {
         let steps = vec![
-            step("out/created", None, Some("n")),
-            step("out/not-created", None, Some("n")),
-            step("out/updated", Some("v"), Some("n")),
-            step("out/not-updated", Some("v"), Some("n")),
-            step("out/deleted", Some("v"), None),
-            step("out/not-deleted", Some("v"), None),
-            step("out/edited", Some("v"), Some("n")),
+            step("out/created", Some("n")),
+            step("out/not-created", Some("n")),
+            step("out/updated", Some("n")),
+            step("out/not-updated", Some("n")),
+            step("out/deleted", None),
+            step("out/not-deleted", None),
+            step("out/edited", Some("n")),
         ];
         let known = [
             "updated",

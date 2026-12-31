@@ -9,7 +9,7 @@ use hydor_core::reconcile::Force;
 use hydor_fs::store::read;
 
 use super::project::{Project, Sources, prepare, read_manifest};
-use super::{Exit, Outcome};
+use super::{Exit, Outcome, Place};
 
 /// A plan and, if the user asked for it, what it would replace.
 #[derive(Debug)]
@@ -22,10 +22,10 @@ pub(crate) struct Report {
 pub(crate) type Replaced = BTreeMap<RelPath, Vec<u8>>;
 
 /// Plans the project in a folder.
-pub(crate) fn run(root: &Path, check: bool, diff: bool) -> Outcome<Report> {
+pub(crate) fn run(place: &Place, check: bool, diff: bool) -> Outcome<Report> {
     let mut sources = Sources::default();
-    let project = read_manifest(root, &mut sources)
-        .and_then(|manifest| prepare(root, manifest, &Force::default(), &mut sources));
+    let project = read_manifest(&place.root, &mut sources)
+        .and_then(|manifest| prepare(place, manifest, &Force::default(), &mut sources));
     let mut outcome = match project {
         Ok(Checked { value, notes }) => {
             let blockers = value.blockers();
@@ -37,7 +37,7 @@ pub(crate) fn run(root: &Path, check: bool, diff: bool) -> Outcome<Report> {
                 Exit::Success
             };
             let diagnostics = notes.into_iter().chain(blockers).collect();
-            let replaced = diff.then(|| read_replaced(root, &value));
+            let replaced = diff.then(|| read_replaced(&place.root, &value));
             let report = Report {
                 project: value,
                 replaced,
