@@ -1,0 +1,103 @@
+# Design
+
+## Context
+
+**Goals:** que git solo sirva para traer objetos y que el camino habitual no lo ejecute.
+
+**Non-goals:** limpiar la caché, `gix`, LFS y fuentes comprimidas.
+
+## Structure
+
+| Module | Responsibility | May depend on |
+| --- | --- | --- |
+| `hydor-core::manifest` | `Source::Git`, `GitRef`, URL | `id` |
+| `hydor-source::git` | Trait `Git` y `SystemGit` | `hydor-core` |
+| `hydor-source::cache` | `git/` y `trees/`, bloqueos y verificación | `hydor-core` |
+| `hydor-source::resolve` | Manifiesto y lock → packs y lock nuevo | `git`, `cache` |
+| `hydor-cli::app::update` | Resolver de nuevo y escribir el lock | `resolve` |
+
+## Interfaces
+
+```rust
+pub enum Source { Path { path: String }, Git { url: GitUrl, reference: GitRef, subdir: Option<RelPath> } }
+pub enum GitRef { Tag(String), Rev(String), Branch(String) }
+
+pub trait Git {
+    fn resolve(&self, url: &GitUrl, reference: &GitRef) -> Result<CommitId, GitError>;
+    fn fetch(&self, repo: &Path, url: &GitUrl, commit: &CommitId, reference: &GitRef) -> Result<(), GitError>;
+    fn list(&self, repo: &Path, commit: &CommitId, subdir: Option<&RelPath>) -> Result<Vec<TreeEntry>, GitError>;
+    fn read(&self, repo: &Path, entries: &[TreeEntry]) -> Result<Vec<Vec<u8>>, GitError>;
+}
+
+pub enum ResolveMode { Locked, Update(Option<Name>) }
+pub fn resolve(manifest: &Manifest, lock: Option<&Lock>, mode: ResolveMode, cache: &Cache, git: &dyn Git) -> Result<Checked<Resolved>, Diagnostics>;
+pub struct Resolved { pub packs: Vec<(Name, PackTree)>, pub lock: Lock }
+```
+
+Órdenes de git, siempre con `Command` y argumentos separados:
+
+- `git init --bare --template= <repo>`
+- `git ls-remote -- <url> <refs>`; un tag anotado se resuelve a su commit con `^{}`
+- `git fetch --no-tags --depth 1 -- <url> <commit>`; si el servidor lo rechaza, `git fetch --no-tags -- <url> <ref>` y se comprueba que el commit existe
+- `git ls-tree -r -z -l <commit> -- <carpetas>`; con `subdir`, delante de cada carpeta
+- `git cat-file --batch`
+
+Un `rev` abreviado se busca descargando las ramas y los tags, con `git rev-parse --verify <rev>^{commit}`.
+
+Entorno: `GIT_TERMINAL_PROMPT=0` sin terminal o con `--json`, `GIT_ALLOW_PROTOCOL=https:ssh:file`, `GIT_LFS_SKIP_SMUDGE=1` y `LC_ALL=C`. Se quitan `GIT_DIR`, `GIT_WORK_TREE` y `GIT_INDEX_FILE`.
+
+## Errors
+
+- `ls-tree -l` da el tamaño de cada objeto: los límites de NFR-9 se comprueban antes de leerlos.
+- Códigos nuevos: `source.git_not_found`, `source.git_too_old`, `source.unreachable`, `source.ref_not_found`, `source.commit_missing`, `source.hash_mismatch`, `source.unknown_pack`, `source.cache_io`, `manifest.invalid_source`, `manifest.invalid_url`, `manifest.url_with_credentials`, `pack.submodule`.
+- La salida de git se incluye en el diagnóstico tras quitar cualquier credencial.
+
+## Data
+
+- Caché: `<caché>/hydor/`, o `HYDOR_CACHE_DIR`. `trees/<hash>/` contiene el pack normalizado; al usarlo se vuelve a calcular el hash y, si difiere, se borra y se regenera.
+- El lock se escribe al final del `sync` o en `update`, siempre con un cambio de nombre desde `.hydor/lock.tmp`.
+
+## Concurrency
+
+- Un bloqueo por repositorio bare durante la descarga. Los árboles se preparan en una carpeta temporal y se cambian de nombre; si otro proceso llegó antes, se usa el suyo.
+- Las fuentes se resuelven de una en una. Si NFR-8 no se cumple con la caché llena, el problema no es este.
+
+## Dependencies
+
+Ninguna nueva. Git 2.31 o posterior.
+
+## Security
+
+| Trust boundary | Threat | Mitigation |
+| --- | --- | --- |
+| Manifiesto → git | Opciones o transportes en la URL | Se valida al leer, `--` y lista de protocolos |
+| Repositorio → máquina | Hooks, filtros o submódulos | Repositorio bare sin plantilla y sin checkout |
+| Repositorio → memoria | Objeto enorme | Tamaño comprobado antes de leer |
+| git → pantalla | Credenciales en la salida | Se quitan |
+
+## Observability
+
+- `-vv` muestra cada orden de git, sin credenciales, y su duración. `-v`, si cada fuente salió de la caché.
+
+## Performance
+
+| NFR | Budget | Measurement |
+| --- | --- | --- |
+| NFR-8 | Mediana < 500 ms | `perf_plan`: pack generado con 200 recursos, caché llena, binario release, 10 ejecuciones tras una de calentamiento |
+
+## Decisions
+
+- La caché de árboles evita git en el camino habitual: en Windows, crear un proceso cuesta decenas de milisegundos.
+- `perf_plan` es una prueba ignorada por defecto que `check.yml` ejecuta en release en Linux y Windows, no un `criterion`: hay un umbral que cumplir, no una curva que estudiar.
+
+## Risks
+
+- Los runners compartidos dan tiempos variables → se usa la mediana y el presupuesto deja margen. Si falla sin cambios, se mide antes de tocar el umbral.
+
+## Architecture feedback
+
+None
+
+## Open questions
+
+None

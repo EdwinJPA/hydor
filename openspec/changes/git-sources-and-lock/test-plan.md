@@ -1,0 +1,58 @@
+# Test plan
+
+## Scenarios
+
+| Spec / scenario | Level | Test |
+| --- | --- | --- |
+| source-resolution / Fijar la versión | integration | `hydor-source/tests/resolve.rs`: `moved_tag_keeps_locked_commit`, `changed_tag_resolves_only_that_source`, `branch_stays_locked` |
+| source-resolution / Actualizar a propósito | e2e | `hydor-cli/tests/update.rs`: `update_changes_only_named_entry`, `rejects_unknown_pack` |
+| source-resolution / Contenido verificado | integration | `hydor-source/tests/cache.rs`: `rebuilds_altered_tree`, `rejects_altered_lock_hash` |
+| source-resolution / Mismos bytes | integration | `hydor-source/tests/git.rs`: `attributes_and_autocrlf_do_not_change_hash` |
+| source-resolution / Fuentes no confiables | integration | `hydor-source/tests/git.rs`: `rejects_symlink_entry`, `rejects_submodule_entry`, `rejects_lfs_pointer`; `hydor-core/src/manifest.rs`: `rejects_dangerous_urls` |
+| source-resolution / Fallos comprensibles | integration | `hydor-source/tests/resolve.rs`: `reports_missing_commit`, `reports_missing_git` |
+| source-resolution / Sin conexión | e2e | `hydor-cli/tests/offline.rs`: `cached_plan_runs_no_git`, con un `git` falso en `PATH` que falla si se ejecuta |
+| project-manifest / Fuentes git | unit | `hydor-core/src/manifest.rs`: `rejects_two_references`, `hides_credentials_in_error`, `accepts_scp_style_url`, `rejects_plain_http` |
+
+## NFRs
+
+| NFR | Measurement | Threshold |
+| --- | --- | --- |
+| NFR-1 | `attributes_and_autocrlf_do_not_change_hash`, y el pack `reference` desde git y desde `path` | Mismo hash |
+| NFR-8 | `perf_plan` en `check.yml`, Linux y Windows | Mediana < 500 ms |
+| NFR-14 | `git_only_receives_manifest_urls`, con un `git` falso que registra sus argumentos | 0 URL ajenas |
+
+## Contract tests
+
+| Contract | Provider or consumer | Test |
+| --- | --- | --- |
+| Ejemplo completo de `docs/specs/manifest.md` | consumer | `hydor-core/tests/docs.rs`: `documented_manifest_parses` |
+| Ejemplo de `hydor.lock` | provider | `hydor-core/tests/docs.rs`: `documented_lock_round_trips`, ya con fuentes git |
+| `--json` de `update` | provider | `hydor-cli/tests/json.rs`: `update_matches_documented_shape` |
+
+## Migration tests
+
+N/A.
+
+## Security tests
+
+| Boundary | Case | Test |
+| --- | --- | --- |
+| Manifiesto → git | `ext::`, `-u`, `--upload-pack=`, `http://`, salto de línea en la URL | `rejects_dangerous_urls` |
+| git → pantalla | Error de autenticación con credenciales en la salida | `redacts_credentials_from_git_output` |
+
+## Doubles and fixtures
+
+- `TestRepo`: crea repositorios en una carpeta temporal con `GIT_CONFIG_GLOBAL` vacío; las URL son `file://`.
+- El único doble es el `git` falso de `cached_plan_runs_no_git` y `git_only_receives_manifest_urls`.
+
+## Acceptance
+
+| Scenario | How a user would check it |
+| --- | --- |
+| Pack publicado | Con un repositorio privado real por ssh y por https: `hydor sync` usa las credenciales del sistema sin pedir nada |
+
+## Gates
+
+- **Each task:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; pruebas del crate que cambia
+- **Final:** `cargo test --workspace --all-features`; `cargo doc --workspace --no-deps` con `RUSTDOCFLAGS="-D warnings"`; `cargo deny check`; `check.yml` en verde en los tres sistemas
+- **Omitted:** `cargo hack` y `cargo semver-checks`: no hay features opcionales ni biblioteca publicada
