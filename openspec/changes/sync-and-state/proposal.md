@@ -33,7 +33,7 @@ Ninguna.
 
 ## Impact
 
-`hydor-core`, `hydor-fs`, `hydor-cli`. Entran `tracing`, `tracing-subscriber` y `tempfile` como dependencias de producto.
+`hydor-core`, `hydor-fs`, `hydor-cli`. Entran `tracing` y `tracing-subscriber`.
 
 ## Definition of done
 

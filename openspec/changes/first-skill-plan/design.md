@@ -69,16 +69,14 @@ El trait `Target`, `DesiredState`, `Artifact` y `Grant` son los de `docs/archite
 
 Frontmatter: `---\n`, una línea `<clave>: <valor en JSON>` por campo, `---\n` y el cuerpo. JSON escapa los caracteres que YAML trataría aparte, y `\u007f` y `\u0085` se escapan también.
 
-Comando incrustado: `!` al principio de línea o tras un espacio, seguido de texto entre acentos graves, o un bloque delimitado que empieza por tres acentos graves y `!`.
-
-`allowed-tools` admite texto o lista. El texto se separa por comas y espacios fuera de paréntesis; de cada elemento cuenta el nombre anterior al paréntesis.
+Comandos incrustados y `allowed-tools`: `docs/architecture/target-claude.md#concesiones`.
 
 ## Errors
 
 - `Diagnostics` tiene siempre al menos un error; se construye solo con `Diagnostics::from_errors`, que lo exige.
 - Los lectores acumulan: un recurso inválido no impide leer los demás.
 - `hydor-cli::ui::diagnostics` los presenta con el formato de `docs/specs/cli.md#mensajes-de-error`, y `ui::json`, en JSON.
-- Códigos: `cli.usage`; `manifest.*` (`not_found`, `invalid_toml`, `unknown_key`, `unsupported_version`, `missing_field`, `invalid_value`, `invalid_targets`, `unknown_target`, `invalid_name`, `path_not_found`); `pack.*` (`missing_manifest`, `invalid_toml`, `invalid_frontmatter`, `unknown_field`, `missing_field`, `invalid_value`, `name_mismatch`, `missing_skill_file`, `unexpected_file`, `invalid_name`, `symlink`, `reserved_name`, `invalid_path`, `not_utf8`, `limit_exceeded`, `unsupported_version`); `source.io`; `target.destination_collision`; `target.claude.*` (`unknown_option`, `invalid_option`, `typed_field_in_extensions`, `unknown_extension_field`, `needs_trust`); `fs.*` (`conflict`, `blocked_path`, `io`).
+- Códigos: `cli.usage`; `manifest.*` (`not_found`, `invalid_toml`, `unknown_key`, `unsupported_version`, `missing_field`, `invalid_value`, `invalid_targets`, `unknown_target`, `invalid_name`, `path_not_found`); `pack.*` (`missing_manifest`, `invalid_toml`, `invalid_frontmatter`, `unknown_field`, `missing_field`, `invalid_value`, `name_mismatch`, `missing_skill_file`, `unexpected_file`, `invalid_name`, `symlink`, `reserved_name`, `invalid_path`, `not_utf8`, `limit_exceeded`, `unsupported_version`); `source.io`; `target.destination_collision`; `target.claude.*` (`unknown_option`, `invalid_option`, `typed_field_in_extensions`, `invalid_key`, `unknown_extension_field`, `needs_trust`); `fs.*` (`conflict`, `blocked_path`, `io`).
 
 ## Data
 
