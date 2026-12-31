@@ -15,6 +15,12 @@ const BEFORE: Files<'static> = &[
     ("out/deleted", "uno"),
     ("out/old/deep/deleted", "uno"),
     ("out/turns", "archivo"),
+    ("out/s.json#/hooks/Same", "igual"),
+    ("out/s.json#/hooks/Stop", "uno"),
+    ("out/s.json#/hooks/Gone", "uno"),
+    ("out/s.json#/keys/same", "igual"),
+    ("out/s.json#/keys/changed", "uno"),
+    ("out/s.json#/keys/gone", "uno"),
 ];
 const AFTER: Files<'static> = &[
     ("out/same", "igual"),
@@ -22,8 +28,21 @@ const AFTER: Files<'static> = &[
     ("out/created", "dos"),
     ("out/new/deep/created", "dos"),
     ("out/turns/folder", "dos"),
+    ("out/s.json#/hooks/Same", "igual"),
+    ("out/s.json#/hooks/Stop", "dos"),
+    ("out/s.json#/hooks/New", "dos"),
+    ("out/s.json#/keys/same", "igual"),
+    ("out/s.json#/keys/changed", "dos"),
+    ("out/s.json#/keys/new", "dos"),
 ];
-const LATER: Files<'static> = &[("out/changed", "tres"), ("out/new/deep/created", "tres")];
+const LATER: Files<'static> = &[
+    ("out/changed", "tres"),
+    ("out/new/deep/created", "tres"),
+    ("out/s.json#/hooks/New", "tres"),
+];
+
+/// Settings of the user before Hydor.
+const SETTINGS: &str = "{\n    // mío\n    \"hooks\": {\n        \"Stop\": [\n            \"mío\"\n        ]\n    }\n}\n";
 
 /// Applies some files and dies after `steps` steps, unless it has time to finish.
 fn die(project: &Project, files: Files<'_>, steps: usize) -> bool {
@@ -47,6 +66,7 @@ fn die(project: &Project, files: Files<'_>, steps: usize) -> bool {
 fn dead_after(steps: usize) -> Option<Project> {
     let project = Project::new();
     project.write("out/mine", "mío");
+    project.write("out/s.json", SETTINGS);
     project.sync(BEFORE).unwrap();
     die(&project, AFTER, steps).then_some(project)
 }
@@ -54,27 +74,45 @@ fn dead_after(steps: usize) -> Option<Project> {
 fn recovers_with(files: Files<'_>) -> usize {
     let expected = Project::new();
     expected.write("out/mine", "mío");
+    expected.write("out/s.json", SETTINGS);
     expected.sync(files).unwrap();
     let mut steps = 0;
     while let Some(project) = dead_after(steps) {
         project.sync(files).unwrap();
         assert_eq!(project.tree(), expected.tree(), "after {steps} steps");
-        for (file, text) in files {
+        for (file, text) in files.iter().filter(|(file, _)| !file.contains('#')) {
             assert_eq!(
                 project.text(file).as_deref(),
                 Some(*text),
                 "after {steps} steps"
             );
         }
+        let entries = |project: &Project| {
+            let text = project.text("out/s.json").unwrap().replace("// mío", "");
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+        assert_eq!(entries(&project), entries(&expected), "after {steps} steps");
         let state = project.state();
-        let mut records = state.targets["out"].files.values();
+        let target = &state.targets["out"];
+        let files = target.files.values().map(|record| record.origin);
+        let inside = target.json_keys.iter().chain(&target.json_entries);
+        let entries = inside.map(|record| record.origin);
         assert!(
-            records.all(|record| record.origin == Origin::Created),
+            files.chain(entries).all(|origin| origin == Origin::Created),
             "after {steps} steps"
         );
         project.sync(&[]).unwrap();
         let left: Vec<String> = project.tree().into_iter().collect();
-        assert_eq!(left, ["out/", "out/mine"], "after {steps} steps");
+        assert_eq!(
+            left,
+            ["out/", "out/mine", "out/s.json"],
+            "after {steps} steps"
+        );
+        assert_eq!(
+            project.text("out/s.json").as_deref(),
+            Some(SETTINGS),
+            "after {steps} steps"
+        );
         steps += 1;
     }
     steps
@@ -109,7 +147,7 @@ fn edit_after_death_is_not_lost() {
 
 #[test]
 fn recovers_from_two_deaths() {
-    const LESS: Files<'static> = &[("out/changed", "tres")];
+    const LESS: Files<'static> = &[("out/changed", "tres"), ("out/s.json#/hooks/Stop", "tres")];
     let steps = (0..).take_while(|steps| dead_after(*steps).is_some());
     std::thread::scope(|scope| {
         for first in steps {
@@ -122,9 +160,42 @@ fn recovers_from_two_deaths() {
                     project.sync(LESS).unwrap();
                     project.sync(&[]).unwrap();
                     let left: Vec<String> = project.tree().into_iter().collect();
-                    assert_eq!(left, ["out/", "out/mine"], "{first} and {second} steps");
+                    assert_eq!(
+                        left,
+                        ["out/", "out/mine", "out/s.json"],
+                        "{first} and {second} steps"
+                    );
+                    let settings = project.text("out/s.json");
+                    assert_eq!(
+                        settings.as_deref(),
+                        Some(SETTINGS),
+                        "{first} and {second} steps"
+                    );
                 }
             });
         }
     });
+}
+
+#[test]
+fn settings_edited_after_death_are_not_lost() {
+    for steps in 1.. {
+        let Some(project) = dead_after(steps) else {
+            break;
+        };
+        let edited = project
+            .text("out/s.json")
+            .unwrap()
+            .replace("// mío", "// mío, otra vez");
+        project.write("out/s.json", &edited);
+        project.sync(AFTER).unwrap();
+        project.sync(&[]).unwrap();
+        let expected = SETTINGS.replace("// mío", "// mío, otra vez");
+        let left = project.text("out/s.json");
+        assert_eq!(
+            left.as_deref(),
+            Some(expected.as_str()),
+            "after {steps} steps"
+        );
+    }
 }

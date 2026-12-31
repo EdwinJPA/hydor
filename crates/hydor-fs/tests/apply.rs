@@ -363,3 +363,99 @@ fn waits_for_a_file_that_another_program_has_open() {
         (Some("dos"), None)
     );
 }
+
+#[test]
+fn a_shared_file_that_only_hydor_uses_comes_and_goes() {
+    let project = Project::new();
+    let entries = [
+        ("out/s.json#/hooks/Stop", "uno"),
+        ("out/s.json#/hooks/Start", "uno"),
+    ];
+    project.sync(&entries).unwrap();
+    let state = project.state();
+    assert_eq!(state.targets["out"].json_entries.len(), 2);
+    assert_eq!(state.created.json_containers.len(), 4);
+    project.sync(&entries[..1]).unwrap();
+    assert_eq!(project.state().created.json_containers.len(), 3);
+    assert!(!project.text("out/s.json").unwrap().contains("Start"));
+    project.sync(&[]).unwrap();
+    assert!(project.tree().is_empty() && project.text(STATE_FILE).is_none());
+}
+
+#[test]
+fn settings_edited_after_plan_are_preserved() {
+    let project = Project::new();
+    project.write("out/s.json", "{}\n");
+    let prepared = project.prepare(&[("out/a", "uno"), ("out/s.json#/hooks/Stop", "uno")]);
+    let mut left = 2;
+    let result = project.apply(&prepared, &mut || {
+        left -= 1;
+        if left == 0 {
+            project.write("out/s.json", "{\"mío\": 1}\n");
+        }
+        ControlFlow::Continue(())
+    });
+    assert_eq!(
+        failure(result),
+        (Some("out/s.json".to_owned()), PLAN_CHANGED)
+    );
+    assert_eq!(
+        project.text("out/s.json").as_deref(),
+        Some("{\"mío\": 1}\n")
+    );
+    let state = project.state();
+    let target = &state.targets["out"];
+    assert_eq!((target.files.len(), target.json_entries.len()), (1, 0));
+
+    project.write("out/s.json", "{}\n");
+    let prepared = project.prepare(&[("out/b", "uno"), ("out/s.json#/hooks/Stop", "uno")]);
+    project.write("out/s.json", "{\"mío\": 2}\n");
+    let result = project.apply(&prepared, &mut || ControlFlow::Continue(()));
+    assert_eq!(failure(result).1, PLAN_CHANGED);
+    assert_eq!(project.text("out/b"), None);
+}
+
+#[test]
+fn a_failure_keeps_what_was_registered_in_settings() {
+    let project = Project::new();
+    let entry = ("out/s.json#/hooks/Stop", "uno");
+    project.sync(&[("out/a", "uno"), entry]).unwrap();
+    let after = [("out/a", "dos"), ("out/s.json#/hooks/Stop", "dos")];
+    let prepared = project.prepare(&after);
+    let mut left = 2;
+    let result = project.apply(&prepared, &mut || {
+        left -= 1;
+        if left == 0 {
+            let text = project.text("out/s.json").unwrap();
+            project.write("out/s.json", &format!("// mío\n{text}"));
+        }
+        ControlFlow::Continue(())
+    });
+    assert_eq!(failure(result).0.as_deref(), Some("out/s.json"));
+    let state = project.state();
+    assert_eq!(state.targets["out"].json_entries.len(), 1);
+    assert_eq!(state.created.json_containers.len(), 3);
+    project.sync(&after).unwrap();
+    assert_eq!(
+        project.text("out/s.json").unwrap().matches("dos").count(),
+        1
+    );
+}
+
+#[test]
+fn a_failed_deletion_leaves_no_folder_without_owner() {
+    let project = Project::new();
+    project
+        .sync(&[("out/a/x", "uno"), ("out/b/y", "uno")])
+        .unwrap();
+    let prepared = project.prepare(&[]);
+    let result = project.apply(&prepared, &mut || {
+        if project.text("out/a/x").is_none() {
+            project.write("out/b/y", "mío");
+        }
+        ControlFlow::Continue(())
+    });
+    assert_eq!(failure(result), (Some("out/b/y".to_owned()), PLAN_CHANGED));
+    let left: Vec<String> = project.tree().into_iter().collect();
+    assert_eq!(left, ["out/", "out/b/", "out/b/y"]);
+}
