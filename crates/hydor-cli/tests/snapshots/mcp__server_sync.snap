@@ -1,0 +1,10 @@
+---
+source: crates/hydor-cli/tests/mcp.rs
+expression: run.stdout
+---
+claude (loose)
+  + .mcp.json#/mcpServers/db  p:mcp/db
+
+1 cambio; hydor.lock se actualiza
+Aplicado
+Recursos aprobados: 1

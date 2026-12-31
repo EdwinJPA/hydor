@@ -1,0 +1,6 @@
+---
+source: crates/hydor-cli/tests/hooks.rs
+expression: run.stderr
+---
+error: la entrada de `p:hook/fmt` ya no está en `.claude/settings.local.json#/hooks/PostToolUse`, y puede ser una de estas, editada: `{"hooks":[{"command":"mío","type":"command"}],"matcher":"Bash"}`, `{"hooks":[{"command":"cargo fmt --all","type":"command"}],"matcher":"Edit"}`
+  = ayuda: si no lo es, añádela otra vez con `hydor sync --force=.claude/settings.local.json#/hooks/PostToolUse`; para conservar tu versión, quita el recurso del pack

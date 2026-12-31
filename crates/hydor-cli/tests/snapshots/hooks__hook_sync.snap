@@ -1,0 +1,10 @@
+---
+source: crates/hydor-cli/tests/hooks.rs
+expression: run.stdout
+---
+claude (loose)
+  + .claude/settings.local.json#/hooks/PostToolUse  p:hook/fmt
+
+1 cambio; hydor.lock se actualiza
+Aplicado
+Recursos aprobados: 1
