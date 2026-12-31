@@ -10,24 +10,20 @@
 
 | Module | Responsibility | May depend on |
 | --- | --- | --- |
-| `hydor-core::pack::agent` | Leer agents con referencias sin resolver | `markdown` |
-| `hydor-core::select::link` | Resolver referencias entre packs | `ir` |
-| `hydor-core::select::validate` | Nombres únicos | `ir` |
+| `hydor-core::pack::resources` | Leer agents con referencias sin resolver | `markdown` |
+| `hydor-core::select` | Resolver referencias entre packs y rechazar nombres repetidos | `ir` |
 | `hydor-target-claude::agent` | Traducir | `frontmatter`, `extensions` |
 
 ## Interfaces
 
 ```rust
-pub struct Agent<R = ResourceRef> { pub meta: Meta, pub prompt: String, pub model: Option<String>, pub skills: Vec<R> }
+pub struct Agent<R = ResourceId> { pub meta: Meta, pub prompt: String, pub model: Option<String>, pub skills: Vec<R> }
 pub struct RawRef { pub text: String, pub location: Location }
-pub struct ResourceRef { pub id: ResourceId, pub location: Location }
 
-pub struct Catalog { /* recursos de todos los packs, ya enlazados */ }
-pub fn link(packs: Vec<ParsedPack>) -> Result<Checked<Catalog>, Diagnostics>;
-pub fn validate(catalog: &Catalog) -> Result<Checked<Ir>, Diagnostics>;
+pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics>;
 ```
 
-`ParsedPack` contiene `Agent<RawRef>` e `Ir`, `Agent<ResourceRef>`. `link` sustituye a `assemble`. `validate` recibirá la selección del perfil en `profile-selection`.
+`ParsedPack` contiene `Agent<RawRef>`, e `Ir`, `Agent<ResourceId>`. `assemble` resuelve referencias y rechaza nombres repetidos; `profile-selection` la separa en dos, con el perfil en medio.
 
 ## Errors
 

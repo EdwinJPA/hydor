@@ -18,17 +18,16 @@
 
 ```rust
 pub enum Mode { Sync, Clean }
-pub enum Force { None, Managed, Destinations(BTreeSet<Destination>) }
-pub enum Destination { File(RelPath) }
-pub struct ReconcileInput<'a> { /* lo anterior */ pub mode: Mode, pub force: Force }
-pub struct Kept { pub destination: Destination, pub reason: KeptReason }
+pub struct Force { pub managed: bool, pub destinations: BTreeSet<RelPath> }
+pub struct Current<'a> { /* lo anterior */ pub mode: Mode, pub force: &'a Force }
+pub struct Kept { pub path: RelPath, pub resource: ResourceId, pub reason: KeptReason }
 pub enum KeptReason { Adopted, Edited, Blocked }
 ```
 
 - En `clap`, `--force` acepta un valor opcional solo con `=` (`require_equals`), repetible. `--force` y `--force=<destino>` juntos fuerzan lo gestionado y además esos destinos.
 - `Mode::Clean` cambia tres filas: 10, 11 y 14 conservan el registro en vez de olvidarlo.
-- `Destination` acepta `/` y `\` en Windows y se normaliza a `RelPath`.
-- `Observed` guarda también el contenido cuando se pide `--diff`; si no, solo el hash.
+- Un destino acepta `/` y `\` en Windows y se normaliza a `RelPath`.
+- `--diff` lee el contenido actual al presentar el plan; `Observed` solo guarda hashes.
 
 ## Errors
 
@@ -65,6 +64,9 @@ N/A.
 
 ## Decisions
 
+- `clean` no lee el manifiesto ni los packs: funciona aunque ya no estén.
+- Un state sin nada registrado se borra, en vez de quedar vacío.
+- Fila 5: si el disco tiene lo deseado pero no lo registrado, no lo escribió Hydor y pasa a `adopted`. Lo encontró la prueba de propiedades: una edición del usuario que después coincide con el pack se podía borrar.
 - `clean` es `reconcile` con el estado deseado vacío, no un borrado aparte: comparte tabla, diario y pruebas.
 - Un destino forzado que no está en el plan es un error y no se ignora: casi siempre es una errata.
 

@@ -4,12 +4,12 @@
 
 | Spec / scenario | Level | Test |
 | --- | --- | --- |
-| pack-format / Lectura de rules | unit | `hydor-core/src/pack/rule.rs`: `reads_rule_with_paths`, `reads_rule_without_frontmatter`, `rejects_invalid_globs` |
-| pack-format / Lectura de commands | unit | `hydor-core/src/pack/command.rs`: `reads_command_with_argument_hint`, `rejects_nested_file` |
-| claude-output / Rule | unit | `hydor-target-claude/src/rule.rs`: `renders_rule_with_paths`, `renders_rule_without_frontmatter` (snapshots) |
-| claude-output / Command | unit | `hydor-target-claude/src/command.rs`: `renders_command` (snapshot), `rejects_paths_field` |
+| pack-format / Lectura de rules | unit | `hydor-core/src/pack/resources.rs`: `reads_rule_with_paths`, `reads_rule_without_frontmatter`, `rejects_invalid_globs` |
+| pack-format / Lectura de commands | unit | `hydor-core/src/pack/resources.rs`: `reads_command_with_argument_hint`, `rejects_files_that_cannot_be_a_resource` |
+| claude-output / Rule | unit | `hydor-target-claude/src/rule.rs`: `renders_rule_with_paths`, `renders_rule_without_frontmatter` |
+| claude-output / Command | unit | `hydor-target-claude/src/command.rs`: `renders_command`, `rejects_paths_field`, `body_cannot_bring_its_own_frontmatter` |
 | claude-output / Nombre de invocación único | unit | `hydor-target-claude/src/lib.rs`: `rejects_skill_and_command_with_same_name` |
-| Recorrido completo | e2e | `hydor-cli/tests/text_resources.rs`: `rules_and_commands_sync_and_clean` |
+| Recorrido completo | e2e | `hydor-cli/tests/text_resources.rs`: `text_resources_sync_and_clean` |
 
 ## NFRs
 
@@ -35,7 +35,7 @@ N/A.
 
 ## Doubles and fixtures
 
-`tests/fixtures/packs/text-resources/`.
+Los packs se crean en la prueba; el pack `reference` tiene un recurso de cada tipo.
 
 ## Acceptance
 

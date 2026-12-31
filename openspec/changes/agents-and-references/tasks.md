@@ -2,21 +2,21 @@
 
 ## 1. Lectura
 
-- [ ] 1.1 Escribir las pruebas de `pack/agent.rs` y `documented_agent_parses`; fallan
-- [ ] 1.2 Implementar `Agent<RawRef>` y su lectura; pasan
+- [x] 1.1 Escribir las pruebas de `pack/agent.rs` y `documented_agent_parses`; fallan
+- [x] 1.2 Implementar `Agent<RawRef>` y su lectura; pasan
 
 ## 2. Referencias
 
-- [ ] 2.1 Escribir las pruebas de `link.rs` y `validate.rs`; fallan
-- [ ] 2.2 Sustituir `assemble` por `link` y `validate`; pasan, y las de los cambios anteriores también
-- [ ] 2.3 Escribir `explains_unresolved_reference`; ajustar el mensaje al ejemplo de `docs/specs/cli.md`; pasa
+- [x] 2.1 Escribir las pruebas de `link.rs` y `validate.rs`; fallan
+- [x] 2.2 Sustituir `assemble` por `link` y `validate`; pasan, y las de los cambios anteriores también
+- [x] 2.3 Escribir `explains_unresolved_reference`; ajustar el mensaje al ejemplo de `docs/specs/cli.md`; pasa
 
 ## 3. Claude Code
 
-- [ ] 3.1 Escribir las pruebas de `agent.rs`; fallan
-- [ ] 3.2 Implementar la traducción y la lista de campos inofensivos de agents; pasan
-- [ ] 3.3 Añadir un agent al pack `reference` y actualizar el hash esperado; pasa en los tres sistemas
-- [ ] 3.4 Comprobar `docs/architecture/ir.md` y `docs/architecture/target-claude.md` contra el código y corregir la diferencia
+- [x] 3.1 Escribir las pruebas de `agent.rs`; fallan
+- [x] 3.2 Implementar la traducción y la lista de campos inofensivos de agents; pasan
+- [x] 3.3 Añadir un agent al pack `reference` y actualizar el hash esperado; pasa en los tres sistemas
+- [x] 3.4 Comprobar `docs/architecture/ir.md` y `docs/architecture/target-claude.md` contra el código y corregir la diferencia
 
 ## 4. Validation loop
 

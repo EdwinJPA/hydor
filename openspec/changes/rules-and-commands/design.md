@@ -11,9 +11,9 @@
 | Module | Responsibility | May depend on |
 | --- | --- | --- |
 | `hydor-core::pack::markdown` | Separar frontmatter y cuerpo; compartido con skills | `diagnostic` |
-| `hydor-core::pack::{rule, command}` | Leer cada tipo | `markdown` |
+| `hydor-core::pack::resources` | Leer cada tipo; también skills y agents | `markdown` |
 | `hydor-core::ir` | `Rule`, `Command`, `Glob` | `id` |
-| `hydor-target-claude::{rule, command}` | Traducir | `frontmatter`, `extensions`, `embedded` |
+| `hydor-target-claude::{rule, command, file}` | Traducir; `file` es el artefacto de un solo archivo | `frontmatter`, `extensions`, `embedded` |
 
 ## Interfaces
 
@@ -21,7 +21,7 @@
 pub struct Rule { pub meta: Meta, pub body: String, pub paths: Vec<Glob> }
 pub struct Command { pub meta: Meta, pub body: String, pub argument_hint: Option<String> }
 pub struct Glob(String);
-impl Glob { pub fn parse(text: &str) -> Result<Self, GlobError>; }
+impl Glob { pub fn parse(text: &str) -> Option<Self>; }
 ```
 
 `Glob::parse` rechaza el texto vacío, la barra inicial, la barra invertida y los componentes `..`. No interpreta el patrón: lo hace Claude Code.

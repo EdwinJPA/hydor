@@ -2,21 +2,21 @@
 
 ## 1. Rules
 
-- [ ] 1.1 Escribir las pruebas de `pack/rule.rs`, `rule.rs` y `documented_rule_parses`; fallan
-- [ ] 1.2 Extraer `pack::markdown` de la lectura de skills, sin cambiar sus pruebas; siguen pasando
-- [ ] 1.3 Implementar la lectura y la traducción de rules; pasan
+- [x] 1.1 Escribir las pruebas de `pack/rule.rs`, `rule.rs` y `documented_rule_parses`; fallan
+- [x] 1.2 Extraer `pack::markdown` de la lectura de skills, sin cambiar sus pruebas; siguen pasando
+- [x] 1.3 Implementar la lectura y la traducción de rules; pasan
 
 ## 2. Commands
 
-- [ ] 2.1 Escribir las pruebas de `pack/command.rs`, `command.rs`, `documented_command_parses` y `embedded_command_in_command_needs_trust`; fallan
-- [ ] 2.2 Implementar la lectura y la traducción de commands; pasan
-- [ ] 2.3 Escribir `rejects_skill_and_command_with_same_name`; implementarlo; pasa
+- [x] 2.1 Escribir las pruebas de `pack/command.rs`, `command.rs`, `documented_command_parses` y `embedded_command_in_command_needs_trust`; fallan
+- [x] 2.2 Implementar la lectura y la traducción de commands; pasan
+- [x] 2.3 Escribir `rejects_skill_and_command_with_same_name`; implementarlo; pasa
 
 ## 3. Recorrido completo
 
-- [ ] 3.1 Crear el fixture y `rules_and_commands_sync_and_clean`; pasa sin tocar `reconcile` ni `apply`
-- [ ] 3.2 Añadir una rule y un command al pack `reference` y actualizar el hash esperado; pasa en los tres sistemas
-- [ ] 3.3 Comprobar `docs/specs/pack.md` y `docs/architecture/target-claude.md` contra el código y corregir la diferencia
+- [x] 3.1 Escribir `text_resources_sync_and_clean`; pasa sin tocar `reconcile` ni `apply`
+- [x] 3.2 Añadir una rule y un command al pack `reference` y actualizar el hash esperado; pasa en los tres sistemas
+- [x] 3.3 Comprobar `docs/specs/pack.md` y `docs/architecture/target-claude.md` contra el código y corregir la diferencia
 
 ## 4. Validation loop
 
