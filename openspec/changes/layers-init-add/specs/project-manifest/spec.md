@@ -16,6 +16,12 @@ Hydor MUST combinar la configuración de usuario, la del proyecto y `hydor.local
 - **WHEN** se ejecuta `hydor plan`
 - **THEN** gana el de `hydor.local.toml`; sin él, el del proyecto
 
+#### Scenario: Perfil de usuario que el proyecto no tiene
+
+- **GIVEN** una configuración de usuario con `profile = "mio"` y un proyecto sin ese perfil
+- **WHEN** se ejecuta `hydor plan`
+- **THEN** termina con código 0 y una nota, y no se usa ningún perfil
+
 #### Scenario: Opción por ejecución
 
 - **GIVEN** un perfil en cada capa

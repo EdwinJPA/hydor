@@ -20,7 +20,7 @@
 
 | Contract | Provider or consumer | Test |
 | --- | --- | --- |
-| `docs/specs/pack.md`, ejemplo de agent | consumer | `hydor-core/tests/docs.rs`: `documented_agent_parses`, en `mcp-servers`: el ejemplo usa `mcp_servers` |
+| `docs/specs/pack.md`, ejemplo de agent | consumer | `hydor-core/tests/docs.rs`: `documented_servers_and_agent_parse`, en `mcp-servers`: el ejemplo usa `mcp_servers` |
 
 ## Migration tests
 

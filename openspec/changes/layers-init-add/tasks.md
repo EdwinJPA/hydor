@@ -2,24 +2,24 @@
 
 ## 1. Capas
 
-- [ ] 1.1 Escribir las pruebas de `layers.rs`; fallan
-- [ ] 1.2 Implementar `load_manifest` y su uso en todos los comandos; pasan
+- [x] 1.1 Escribir las pruebas de `layers.rs`; fallan
+- [x] 1.2 Implementar `load_manifest` y su uso en todos los comandos; pasan
 
 ## 2. Crear
 
-- [ ] 2.1 Escribir las pruebas de `init.rs`; fallan
-- [ ] 2.2 Implementar `hydor init`; pasan
+- [x] 2.1 Escribir las pruebas de `init` en `setup.rs`; fallan
+- [x] 2.2 Implementar `hydor init`; pasan
 
 ## 3. Añadir
 
-- [ ] 3.1 Escribir las pruebas de `manifest_edit.rs`; fallan
-- [ ] 3.2 Implementar `add_source`; pasan
-- [ ] 3.3 Escribir las pruebas de `add.rs`; implementar `hydor add`; pasan
+- [x] 3.1 Escribir las pruebas de `manifest_edit.rs`; fallan
+- [x] 3.2 Implementar `add_source`; pasan
+- [x] 3.3 Escribir las de `add` en `setup.rs`; implementar `hydor add`; pasan
 
 ## 4. Primer uso
 
-- [ ] 4.1 Escribir `init_add_sync_in_empty_folder`; pasa
-- [ ] 4.2 Definir en `docs/specs/cli.md` el `data` de `init` y `add`, y escribir «Empezar» en `README.md`; sus comandos se ejecutaron tal como están escritos
+- [x] 4.1 Escribir `init_add_sync_in_empty_folder`; pasa
+- [x] 4.2 Definir en `docs/specs/cli.md` el `data` de `init` y `add`, y escribir «Empezar» en `README.md`; sus comandos se ejecutaron tal como están escritos
 
 ## 5. Validation loop
 

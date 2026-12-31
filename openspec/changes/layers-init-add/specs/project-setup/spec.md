@@ -44,6 +44,11 @@ Permite crear un proyecto de Hydor y añadirle packs sin escribir el manifiesto 
 - **WHEN** se ejecuta `hydor add ../otra-cosa` y no contiene `hydor-pack.toml`
 - **THEN** termina con código 1 y `pack.missing_manifest`, y `hydor.toml` no cambia
 
+#### Scenario: Credenciales
+
+- **WHEN** se ejecuta `hydor add https://ana:secreto@example.com/x.git --tag v1`
+- **THEN** termina con código 1 y `manifest.url_with_credentials`, sin mostrar `secreto`
+
 #### Scenario: Nombre repetido
 
 - **GIVEN** una fuente `schemas`

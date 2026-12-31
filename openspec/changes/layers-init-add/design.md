@@ -20,8 +20,8 @@
 pub struct Layers { pub user: Option<SourceText>, pub project: SourceText, pub local: Option<SourceText> }
 pub fn load_manifest(layers: &Layers, known_targets: &BTreeSet<TargetId>) -> Result<Checked<Manifest>, Diagnostics>;
 
-pub fn add_source(text: &str, name: &Name, source: &Source) -> Result<String, ManifestEditError>;
-pub fn initial_manifest() -> &'static str;
+pub fn add_source(text: &str, name: &Name, source: &Source) -> Result<String, TomlError>;
+pub const INITIAL_MANIFEST: &str;
 ```
 
 - `load_manifest` sustituye a `parse_manifest` en la CLI.
@@ -39,7 +39,7 @@ Códigos nuevos: `manifest.already_exists`, `manifest.duplicate_source`, `manife
 
 ## Concurrency
 
-`init` y `add` toman el bloqueo del proyecto solo si `.hydor/` ya existe; no lo crean.
+`add` toma el bloqueo del proyecto, como `update`, y lo quita al terminar. `init` no: crea el archivo solo si no existe, en una sola operación. `add` vuelve a leer `hydor.toml` antes de escribir, porque descargar un pack puede tardar minutos.
 
 ## Dependencies
 
@@ -64,6 +64,9 @@ N/A.
 ## Decisions
 
 - `add` valida antes de escribir: un manifiesto roto por un comando de Hydor sería culpa de Hydor.
+- Un perfil de la capa de usuario que el proyecto no tiene se ignora con una nota. Si fuera un error, elegir uno para todos los proyectos rompería los demás.
+- La fuente se valida antes que el nombre: el error del nombre muestra un trozo de la dirección, que podría llevar un token.
+- `hydor.local.toml` se oculta a git y se copia a los worktrees nuevos, porque decide lo que se genera en ellos.
 - `HYDOR_CONFIG_DIR` sustituye la carpeta de configuración de usuario; las pruebas lo usan siempre.
 
 ## Risks
