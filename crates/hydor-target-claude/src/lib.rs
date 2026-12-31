@@ -5,6 +5,7 @@ mod command;
 mod embedded;
 mod extensions;
 mod file;
+mod foreign;
 mod frontmatter;
 mod rule;
 mod skill;
@@ -12,11 +13,11 @@ mod skill;
 use std::collections::BTreeMap;
 
 use hydor_core::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings, Location};
-use hydor_core::id::{Name, RelPath, ResourceId, TargetId};
-use hydor_core::ir::{Ir, Skill};
+use hydor_core::id::{Name, RelPath, ResourceId, ResourceKind, TargetId};
+use hydor_core::ir::{Ir, Meta, Skill};
 use hydor_core::manifest::TargetOptions;
 use hydor_core::pack::is_reserved;
-use hydor_core::target::{DesiredState, Target};
+use hydor_core::target::{DesiredState, Grant, Target};
 
 /// `[targets.claude]` has an option that does not exist.
 pub const UNKNOWN_OPTION: Code = Code::new("target.claude.unknown_option");
@@ -36,6 +37,9 @@ pub const NAME_COLLISION: Code = Code::new("target.claude.name_collision");
 /// An agent names a skill that Claude Code does not load for it.
 pub const SKILL_NOT_PRELOADABLE: Code = Code::new("target.claude.skill_not_preloadable");
 
+/// A command uses a file of another resource.
+pub const FOREIGN_EXECUTABLE_PATH: Code = Code::new("target.claude.foreign_executable_path");
+
 /// Every code of this crate.
 pub const CODES: &[Code] = &[
     UNKNOWN_OPTION,
@@ -46,6 +50,7 @@ pub const CODES: &[Code] = &[
     UNSUPPORTED_FIELD,
     NAME_COLLISION,
     SKILL_NOT_PRELOADABLE,
+    FOREIGN_EXECUTABLE_PATH,
 ];
 
 /// Generates the configuration of Claude Code in `.claude/`.
@@ -98,6 +103,7 @@ impl Target for ClaudeTarget {
         check_names(ir, &mut findings);
         for (meta, (files, granted)) in rendered {
             artifacts.extend(files);
+            check_paths(meta, &granted, &mut findings);
             if !granted.is_empty() {
                 grants.insert(meta.id.clone(), granted);
             }
@@ -108,6 +114,25 @@ impl Target for ClaudeTarget {
             notes: Vec::new(),
         }));
         findings.into_result(state)
+    }
+}
+
+/// Checks that no command uses files of another resource.
+fn check_paths(meta: &Meta, grants: &[Grant], findings: &mut Findings) {
+    let folder = RelPath::fixed(".claude/skills").join(&meta.id.name.to_path());
+    let own = (meta.id.kind == ResourceKind::Skill).then_some(folder.as_str());
+    for grant in grants {
+        if let Some(path) = foreign::path(&grant.detail, own) {
+            findings.push(
+                Diagnostic::error(
+                    FOREIGN_EXECUTABLE_PATH,
+                    format!("`{}` usa `{path}`, que no es suyo", meta.id),
+                    "copia lo que necesita a su propia carpeta: así, si cambia, se vuelve a preguntar",
+                )
+                .with_resource(meta.id.clone())
+                .at(grant.location.clone()),
+            );
+        }
     }
 }
 
@@ -359,5 +384,17 @@ mod tests {
         let skill = "---\ndescription: x\ninvocation:\n  model: false\n---\nhola\n";
         let files = [("agents/a.md", agent), ("skills/review/SKILL.md", skill)];
         assert_eq!(notes(&files), [SKILL_NOT_PRELOADABLE]);
+    }
+
+    #[test]
+    fn rejects_commands_of_other_resources() {
+        let body = "---\ndescription: x\n---\n!`sh .claude/skills/b/run.sh`\n";
+        let own = "---\ndescription: x\n---\n!`sh .claude/skills/a/run.sh`\n";
+        assert_eq!(
+            notes(&[("skills/a/SKILL.md", body)]),
+            [FOREIGN_EXECUTABLE_PATH]
+        );
+        assert_eq!(notes(&[("skills/a/SKILL.md", own)]), []);
+        assert_eq!(notes(&[("commands/a.md", own)]), [FOREIGN_EXECUTABLE_PATH]);
     }
 }

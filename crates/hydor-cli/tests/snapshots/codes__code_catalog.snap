@@ -47,6 +47,7 @@ source.io
 state.foreign_destination
 state.invalid
 state.unsupported_version
+target.claude.foreign_executable_path
 target.claude.invalid_key
 target.claude.invalid_option
 target.claude.name_collision

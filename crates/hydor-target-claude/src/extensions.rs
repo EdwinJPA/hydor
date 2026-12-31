@@ -150,7 +150,12 @@ fn whole(key: &str, value: &Value) -> String {
 fn sensitive_field(key: &str, value: &Value) -> Vec<(GrantKind, String)> {
     let widens = |detail| (GrantKind::WidensPermissions, detail);
     match key {
-        "hooks" => vec![(GrantKind::RunsCommand, whole(key, value))],
+        "hooks" => {
+            let commands = hook_commands(value).into_iter();
+            commands
+                .map(|detail| (GrantKind::RunsCommand, detail))
+                .collect()
+        }
         "allowed-tools" => tools_that_widen(value).into_iter().map(widens).collect(),
         "permissionMode"
             if value
@@ -202,6 +207,45 @@ fn unknown_field(key: &str) -> Diagnostic {
         format!("Hydor no conoce el campo `{key}` de Claude Code en este tipo de recurso"),
         "comprueba que está bien escrito; por si amplía permisos, habrá que aprobarlo",
     )
+}
+
+/// Commands of a `hooks` field. What Hydor does not understand is shown whole.
+fn hook_commands(value: &Value) -> Vec<String> {
+    let mut commands = Vec::new();
+    for (event, groups) in value.as_object().into_iter().flatten() {
+        let Value::Array(groups) = groups else {
+            commands.push(format!("{event}: {groups}"));
+            continue;
+        };
+        for group in groups {
+            match group.get("hooks") {
+                Some(Value::Array(handlers)) if only_has(group, &["matcher", "hooks"]) => {
+                    commands.extend(handlers.iter().map(hook_command));
+                }
+                _ => commands.push(format!("{event}: {group}")),
+            }
+        }
+    }
+    if commands.is_empty() {
+        commands.push(whole("hooks", value));
+    }
+    commands
+}
+
+fn hook_command(handler: &Value) -> String {
+    let command = handler.get("command").and_then(Value::as_str);
+    let is_command = handler.get("type").and_then(Value::as_str) == Some("command");
+    match command {
+        Some(command) if is_command && only_has(handler, &["type", "command", "timeout"]) => {
+            command.to_owned()
+        }
+        _ => handler.to_string(),
+    }
+}
+
+fn only_has(value: &Value, keys: &[&str]) -> bool {
+    let object = value.as_object();
+    object.is_some_and(|object| object.keys().all(|key| keys.contains(&key.as_str())))
 }
 
 /// Tools that the agent could use without asking, except the ones that only read.
@@ -386,6 +430,65 @@ mod tests {
             let (_, _, found) = run(&[(field, json!("x"))]);
             assert_eq!(found[0].code, crate::TYPED_FIELD, "{field}");
             assert_eq!(found[0].severity, Severity::Error);
+        }
+    }
+
+    #[test]
+    fn hooks_grant_one_entry_per_command() {
+        let handler = |command: &str| json!({"type": "command", "command": command, "timeout": 5});
+        let hooks = json!({
+            "PreToolUse": [{"matcher": "Bash", "hooks": [handler("uno"), handler("dos")]}],
+            "Stop": [{"hooks": [handler("tres\ncuatro")]}],
+        });
+        let details = |value: &Value| -> Vec<String> {
+            let found = sensitive_field("hooks", value).into_iter();
+            found
+                .map(|(kind, detail)| {
+                    assert_eq!(kind, GrantKind::RunsCommand);
+                    detail
+                })
+                .collect()
+        };
+        assert_eq!(details(&hooks), ["uno", "dos", "tres\ncuatro"]);
+        for (strange, shown) in [
+            (json!({}), "hooks: {}"),
+            (json!("x"), "hooks: x"),
+            (json!({"Stop": "x"}), r#"Stop: "x""#),
+            (json!({"Stop": [{"hooks": "x"}]}), r#"Stop: {"hooks":"x"}"#),
+            (
+                json!({"Stop": [{"hooks": [], "if": "x"}]}),
+                r#"Stop: {"hooks":[],"if":"x"}"#,
+            ),
+            (
+                json!({"Stop": [{"hooks": [{"type": "http", "url": "u"}]}]}),
+                r#"{"type":"http","url":"u"}"#,
+            ),
+            (
+                json!({"Stop": [{"hooks": [{"type": "command", "command": "a", "args": ["b"]}]}]}),
+                r#"{"args":["b"],"command":"a","type":"command"}"#,
+            ),
+        ] {
+            assert_eq!(details(&strange), [shown], "{strange}");
+        }
+    }
+
+    #[test]
+    fn every_sensitive_field_grants() {
+        for rules in [&SKILL, &COMMAND, &AGENT] {
+            for field in rules.sensitive {
+                for value in [
+                    json!("x"),
+                    json!(true),
+                    json!({}),
+                    json!(["x"]),
+                    json!(null),
+                ] {
+                    assert!(
+                        !sensitive_field(field, &value).is_empty(),
+                        "{field}: {value}"
+                    );
+                }
+            }
         }
     }
 }
