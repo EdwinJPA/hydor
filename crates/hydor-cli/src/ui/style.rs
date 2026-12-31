@@ -2,6 +2,8 @@
 
 use std::env;
 
+use hydor_core::id::is_invisible;
+
 /// Color of a piece of text.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Color {
@@ -11,10 +13,15 @@ pub(crate) enum Color {
     Blue,
 }
 
-/// Whether the terminal understands colors and the user wants them.
-pub(crate) fn is_supported() -> bool {
-    let is_set = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
-    !is_set("NO_COLOR") && (cfg!(not(windows)) || is_set("WT_SESSION") || is_set("TERM"))
+/// Whether the output goes to a terminal that understands colors and the user wants them.
+pub(crate) fn is_enabled(is_terminal: bool, no_color: bool, is_set: impl Fn(&str) -> bool) -> bool {
+    let understands = cfg!(not(windows)) || is_set("WT_SESSION") || is_set("TERM");
+    is_terminal && !no_color && !is_set("NO_COLOR") && understands
+}
+
+/// Whether an environment variable has a value.
+pub(crate) fn is_set(name: &str) -> bool {
+    env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
 /// Paints a text that does not come from a pack.
@@ -34,10 +41,7 @@ pub(crate) fn paint(text: &str, color: Color, enabled: bool) -> String {
 
 /// Shows control characters instead of sending them to the terminal.
 pub(crate) fn safe(text: &str) -> String {
-    let is_hidden = |character: char| {
-        character.is_control()
-            || matches!(character, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
+    let is_hidden = |character: char| character.is_control() || is_invisible(character);
     let mut shown = String::with_capacity(text.len());
     for character in text.chars() {
         if is_hidden(character) {
@@ -56,6 +60,16 @@ mod tests {
     #[test]
     fn shows_hidden_characters() {
         assert_eq!(safe("a\u{1b}[2J\u{202e}é\n"), r"a\u{1b}[2J\u{202e}é\u{a}");
+    }
+
+    #[test]
+    fn colors_need_a_terminal_and_permission() {
+        let with = |variables: &'static [&str]| move |name: &str| variables.contains(&name);
+        assert!(is_enabled(true, false, with(&["TERM"])));
+        assert!(!is_enabled(false, false, with(&["TERM"])), "not a terminal");
+        assert!(!is_enabled(true, true, with(&["TERM"])), "--no-color");
+        assert!(!is_enabled(true, false, with(&["TERM", "NO_COLOR"])));
+        assert_eq!(is_enabled(true, false, with(&[])), cfg!(not(windows)));
     }
 
     #[test]

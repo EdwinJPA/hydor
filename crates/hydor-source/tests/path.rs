@@ -126,6 +126,25 @@ fn rejects_too_many_files_and_too_much_content() {
 }
 
 #[test]
+fn keeps_other_errors_when_a_limit_is_exceeded() {
+    let outside = tempfile::tempdir().unwrap();
+    let folder = pack(&[]);
+    sized(&folder, "skills/a/b.bin", Limits::DEFAULT.file_bytes + 1);
+    sized(&folder, "skills/a/c.bin", Limits::DEFAULT.file_bytes + 1);
+    link_folder(
+        outside.path(),
+        &folder.path().join("skills").join("a").join("a"),
+    );
+    assert_eq!(
+        codes(folder.path(), &Limits::DEFAULT),
+        [
+            "pack.symlink ../p/skills/a/a",
+            "pack.limit_exceeded ../p/skills/a/b.bin"
+        ]
+    );
+}
+
+#[test]
 fn rejects_symlink() {
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("secret"), "x").unwrap();

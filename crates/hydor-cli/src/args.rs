@@ -40,6 +40,9 @@ pub(crate) struct Cli {
     /// Sin colores
     #[arg(long, global = true)]
     pub(crate) no_color: bool,
+    /// Muestra las etapas; con -vv, también cada operación
+    #[arg(short, long, global = true, action = ArgAction::Count)]
+    pub(crate) verbose: u8,
     /// Muestra esta ayuda
     #[arg(short, long, global = true, action = ArgAction::Help)]
     help: Option<bool>,
@@ -55,6 +58,29 @@ pub(crate) enum Command {
     /// Muestra qué cambiaría, sin escribir nada
     #[command(help_template = HELP, override_usage = "hydor plan [OPCIONES]", next_help_heading = "Opciones")]
     Plan(PlanArgs),
+    /// Aplica los cambios y registra lo que genera
+    #[command(help_template = HELP, override_usage = "hydor sync [OPCIONES]", next_help_heading = "Opciones")]
+    Sync(SyncArgs),
+    /// Muestra los packs y cómo está cada recurso
+    #[command(help_template = HELP, override_usage = "hydor status [OPCIONES]", next_help_heading = "Opciones")]
+    Status,
+    /// Borra lo que generó Hydor
+    #[command(help_template = HELP, override_usage = "hydor clean [OPCIONES]", next_help_heading = "Opciones")]
+    Clean(CleanArgs),
+}
+
+const COMMANDS: &[&str] = &["plan", "sync", "status", "clean"];
+
+impl Command {
+    /// Name as the user writes it.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Plan(_) => "plan",
+            Self::Sync(_) => "sync",
+            Self::Status => "status",
+            Self::Clean(_) => "clean",
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -62,6 +88,38 @@ pub(crate) struct PlanArgs {
     /// Sale con código 2 si hay cambios y con 3 si hay conflictos
     #[arg(long)]
     pub(crate) check: bool,
+    /// Muestra las líneas que cambian
+    #[arg(long)]
+    pub(crate) diff: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CleanArgs {
+    /// Borra también lo adoptado y lo editado a mano
+    #[arg(long)]
+    pub(crate) force: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SyncArgs {
+    /// Falla si el plan actual no tiene este hash
+    #[arg(long, value_name = "HASH")]
+    pub(crate) expect_plan: Option<String>,
+    /// Sobrescribe lo gestionado que se editó a mano; con =DESTINO, solo ese destino, sea de quien sea
+    #[arg(long, value_name = "DESTINO", num_args = 0..=1, require_equals = true, action = ArgAction::Append, default_missing_value = MANAGED)]
+    force: Vec<String>,
+}
+
+/// What `clap` stores for `--force` without a destination. A path cannot contain it.
+const MANAGED: &str = "\0";
+
+impl SyncArgs {
+    /// Values of `--force`; one without a destination is `None`.
+    pub(crate) fn force(&self) -> Vec<Option<String>> {
+        let values = self.force.iter();
+        let values = values.map(|value| Some(value.clone()).filter(|value| value != MANAGED));
+        values.collect()
+    }
 }
 
 /// What the user asked for.
@@ -91,7 +149,10 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
         }
         kind => Parsed::Mistake {
             json: args.iter().any(|arg| arg == "--json"),
-            command: args.iter().any(|arg| arg == "plan").then_some("plan"),
+            command: COMMANDS
+                .iter()
+                .copied()
+                .find(|command| args.iter().any(|arg| arg == command)),
             error: Diagnostic::error(
                 USAGE,
                 explain(kind, &error),

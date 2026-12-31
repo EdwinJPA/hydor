@@ -99,12 +99,6 @@ fn plan_leaves_project_untouched() {
 }
 
 #[test]
-fn check_ignores_private_artifacts_without_state() {
-    let run = Sandbox::with_skill().run(&["plan", "--check"]);
-    assert_eq!(run.code, 0);
-}
-
-#[test]
 fn resources_with_grants_are_rejected() {
     let sandbox = Sandbox::new();
     let text = "---\ndescription: x\nextensions:\n  claude:\n    hooks: {}\n---\n!`git status`\n";

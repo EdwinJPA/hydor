@@ -1,24 +1,53 @@
-//! Decides what to do by comparing what should exist with what exists.
+//! Decides what to do by comparing what should exist, what Hydor registered and what exists.
+//!
+//! The rows are the ones of `docs/specs/lock-and-state.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::id::{ContentHash, FieldHasher, RelPath, ResourceId, TargetId};
-use crate::target::{DesiredState, Visibility};
+use crate::state::{Origin, Record};
+use crate::target::{Artifact, DesiredState, Visibility};
 
 /// A destination holds something that Hydor did not create.
 pub const CONFLICT: Code = Code::new("fs.conflict");
+/// Somebody edited something that Hydor generated.
+pub const DRIFT: Code = Code::new("fs.drift");
 /// A destination cannot be a regular file inside the project.
 pub const BLOCKED_PATH: Code = Code::new("fs.blocked_path");
+/// Something that existed before Hydor is no longer managed.
+pub const KEPT_ADOPTED: Code = Code::new("fs.kept_adopted");
+/// Something that the user edited is no longer managed.
+pub const KEPT_EDITED: Code = Code::new("fs.kept_edited");
+/// Something that cannot be deleted safely is no longer managed.
+pub const KEPT_BLOCKED: Code = Code::new("fs.kept_blocked");
+/// The project changed after planning.
+pub const PLAN_CHANGED: Code = Code::new("plan.changed");
 
 /// Every code of this module.
-pub const CODES: &[Code] = &[CONFLICT, BLOCKED_PATH];
+pub const CODES: &[Code] = &[
+    CONFLICT,
+    DRIFT,
+    BLOCKED_PATH,
+    KEPT_ADOPTED,
+    KEPT_EDITED,
+    KEPT_BLOCKED,
+    PLAN_CHANGED,
+];
 
 /// What the disk holds at the destinations that matter.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Observed {
     /// State of each destination.
     pub files: BTreeMap<RelPath, Observation>,
+}
+
+impl Observed {
+    /// What the disk holds at a destination. One that was not observed counts as absent, and
+    /// applying the plan checks it again before writing.
+    pub fn at(&self, path: &RelPath) -> &Observation {
+        self.files.get(path).unwrap_or(&Observation::Absent)
+    }
 }
 
 /// What the disk holds at one destination.
@@ -39,10 +68,57 @@ pub enum Observation {
 pub enum BlockReason {
     /// It, or a folder above it, is a symbolic link.
     Symlink(RelPath),
-    /// It is a folder.
-    IsFolder,
+    /// It is a folder with this content.
+    IsFolder {
+        /// Everything inside that is not a folder.
+        files: BTreeSet<RelPath>,
+        /// The folder and the ones inside.
+        folders: BTreeSet<RelPath>,
+    },
     /// This path above it is a file.
     ParentIsFile(RelPath),
+}
+
+/// What a plan is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Leave what the packs want.
+    #[default]
+    Sync,
+    /// Leave the project as it was before Hydor.
+    Clean,
+}
+
+/// What the user allows to lose.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Force {
+    /// Everything that Hydor registered and somebody edited.
+    pub managed: bool,
+    /// These destinations, whoever they belong to.
+    pub destinations: BTreeSet<RelPath>,
+}
+
+impl Force {
+    fn covers(&self, path: &RelPath) -> bool {
+        self.managed || self.destinations.contains(path)
+    }
+}
+
+/// What Hydor knows about a project before planning.
+#[derive(Debug, Clone, Copy)]
+pub struct Current<'a> {
+    /// Files of the target that Hydor registered.
+    pub records: &'a BTreeMap<RelPath, Record>,
+    /// Folders that Hydor created.
+    pub folders: &'a BTreeSet<RelPath>,
+    /// Temporary files of an interrupted run, which are deleted before anything else.
+    pub temps: &'a [RelPath],
+    /// What the disk holds at the desired and registered destinations.
+    pub observed: &'a Observed,
+    /// What the plan is for.
+    pub mode: Mode,
+    /// What the user allows to lose.
+    pub force: &'a Force,
 }
 
 /// What to do in the project, for every target.
@@ -63,6 +139,12 @@ pub struct TargetPlan {
     pub changes: Vec<Change>,
     /// Reasons why nothing can be applied.
     pub blockers: Vec<Blocker>,
+    /// Files that nobody wants and that are not deleted.
+    pub kept: Vec<Kept>,
+    /// Explains what is kept.
+    pub notes: Vec<Diagnostic>,
+    /// What will be registered once everything is applied.
+    pub records: BTreeMap<RelPath, Record>,
 }
 
 /// Change of one resource.
@@ -72,10 +154,32 @@ pub struct Change {
     pub resource: ResourceId,
     /// What happens to it.
     pub action: Action,
-    /// What happens to its files.
+    /// What happens to its files, sorted by path.
     pub operations: Vec<FileOp>,
     /// Files that already hold the desired content.
     pub adopted: Vec<RelPath>,
+}
+
+/// File that nobody wants and that is not deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    /// File.
+    pub path: RelPath,
+    /// Resource that generated it.
+    pub resource: ResourceId,
+    /// Why its resource is kept.
+    pub reason: KeptReason,
+}
+
+/// Why a resource that nobody wants is not deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeptReason {
+    /// It cannot be deleted safely.
+    Blocked,
+    /// It existed before Hydor.
+    Adopted,
+    /// Somebody edited it.
+    Edited,
 }
 
 /// What happens to a resource.
@@ -85,6 +189,8 @@ pub enum Action {
     Create,
     /// Some of its files already existed.
     Update,
+    /// It is no longer wanted.
+    Delete,
     /// It existed with the desired content.
     Adopt,
 }
@@ -102,7 +208,33 @@ pub enum FileOp {
         executable: bool,
         /// Whether the team commits it.
         visibility: Visibility,
+        /// Content that it must have now, or nothing.
+        before: Option<ContentHash>,
     },
+    /// Delete the file.
+    Delete {
+        /// Destination.
+        path: RelPath,
+        /// Content that it must have now.
+        before: ContentHash,
+    },
+}
+
+impl FileOp {
+    /// Destination.
+    pub fn path(&self) -> &RelPath {
+        match self {
+            Self::Write { path, .. } | Self::Delete { path, .. } => path,
+        }
+    }
+
+    /// Content that the destination must have now, or nothing.
+    pub fn before(&self) -> Option<ContentHash> {
+        match self {
+            Self::Write { before, .. } => *before,
+            Self::Delete { before, .. } => Some(*before),
+        }
+    }
 }
 
 /// Destination that stops the whole plan.
@@ -121,92 +253,306 @@ pub struct Blocker {
 pub enum BlockerReason {
     /// It holds something that Hydor did not create.
     Conflict,
+    /// It exists under a name that only differs in case.
+    OtherCase(RelPath),
+    /// Somebody edited what Hydor generated.
+    Drift,
     /// It cannot be written safely.
     Blocked(BlockReason),
 }
 
-/// Compares what a target wants with what the disk holds.
-pub fn reconcile(target: TargetId, desired: &DesiredState, observed: &Observed) -> TargetPlan {
-    let mut changes: BTreeMap<&ResourceId, Change> = BTreeMap::new();
-    let mut blockers = Vec::new();
+/// Compares what a target wants with what Hydor registered and what the disk holds.
+pub fn reconcile(target: TargetId, desired: &DesiredState, current: Current<'_>) -> TargetPlan {
+    let mut draft = Draft {
+        current,
+        plan: TargetPlan {
+            target,
+            mode: desired.mode().to_owned(),
+            changes: Vec::new(),
+            blockers: Vec::new(),
+            kept: Vec::new(),
+            notes: Vec::new(),
+            records: BTreeMap::new(),
+        },
+        changes: BTreeMap::new(),
+        deleted: current.temps.iter().cloned().collect(),
+    };
+    draft.release(desired);
     for artifact in desired.artifacts() {
-        let resource = &artifact.resource;
-        let mut block = |reason| {
-            blockers.push(Blocker {
+        draft.want(artifact);
+    }
+    draft.finish()
+}
+
+/// What happens to a registered file that nobody wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Gone,
+    Delete(ContentHash),
+    Keep(KeptReason),
+}
+
+#[derive(Default)]
+struct Progress {
+    operations: Vec<FileOp>,
+    adopted: Vec<RelPath>,
+    is_known: bool,
+    is_wanted: bool,
+}
+
+struct Draft<'a> {
+    current: Current<'a>,
+    plan: TargetPlan,
+    changes: BTreeMap<ResourceId, Progress>,
+    deleted: BTreeSet<RelPath>,
+}
+
+impl Draft<'_> {
+    /// Rows 8 to 11 and 14: what is registered and no longer wanted.
+    fn release(&mut self, desired: &DesiredState) {
+        let wanted_paths: BTreeSet<&RelPath> = desired
+            .artifacts()
+            .iter()
+            .map(|artifact| &artifact.path)
+            .collect();
+        let wanted_resources: BTreeSet<&ResourceId> = desired
+            .artifacts()
+            .iter()
+            .map(|artifact| &artifact.resource)
+            .collect();
+        let mut released: BTreeMap<&ResourceId, Vec<(&RelPath, Fate)>> = BTreeMap::new();
+        for (path, record) in self.current.records {
+            if !wanted_paths.contains(path) {
+                let fate = self.fate(path, record);
+                released
+                    .entry(&record.resource)
+                    .or_default()
+                    .push((path, fate));
+            }
+        }
+        for (resource, files) in released {
+            let reasons = files.iter().filter_map(|(_, fate)| match fate {
+                Fate::Keep(reason) => Some(*reason),
+                Fate::Gone | Fate::Delete(_) => None,
+            });
+            let kept = reasons.max();
+            let keeps_all = kept.is_some() && !wanted_resources.contains(resource);
+            for (path, fate) in &files {
+                if let Fate::Delete(before) = *fate
+                    && !keeps_all
+                {
+                    self.deleted.insert((*path).clone());
+                    let progress = self.changes.entry(resource.clone()).or_default();
+                    progress.operations.push(FileOp::Delete {
+                        path: (*path).clone(),
+                        before,
+                    });
+                }
+            }
+            if let Some(reason) = kept {
+                let is_kept = |fate: &Fate| match fate {
+                    Fate::Gone => false,
+                    Fate::Delete(_) => keeps_all,
+                    Fate::Keep(_) => true,
+                };
+                let paths = files.iter().filter(|(_, fate)| is_kept(fate));
+                let paths: Vec<&RelPath> = paths.map(|(path, _)| *path).collect();
+                self.keep(resource, reason, &paths);
+            }
+        }
+    }
+
+    fn fate(&self, path: &RelPath, record: &Record) -> Fate {
+        let force = self.current.force;
+        match (self.current.observed.at(path), record.origin) {
+            (Observation::Absent, _) => Fate::Gone,
+            (Observation::Blocked(_), _) => Fate::Keep(KeptReason::Blocked),
+            (Observation::CaseAlias(_), Origin::Created) => Fate::Keep(KeptReason::Edited),
+            (Observation::CaseAlias(_), Origin::Adopted) => Fate::Keep(KeptReason::Adopted),
+            (Observation::Present(hash), Origin::Adopted) => match self.current.mode {
+                Mode::Clean if force.managed => Fate::Delete(*hash),
+                Mode::Clean | Mode::Sync => Fate::Keep(KeptReason::Adopted),
+            },
+            (Observation::Present(hash), Origin::Created) => {
+                if *hash == record.hash || force.covers(path) {
+                    Fate::Delete(*hash)
+                } else {
+                    Fate::Keep(KeptReason::Edited)
+                }
+            }
+        }
+    }
+
+    fn keep(&mut self, resource: &ResourceId, reason: KeptReason, paths: &[&RelPath]) {
+        self.plan
+            .notes
+            .push(kept_note(resource, reason, paths, self.current.mode));
+        for path in paths {
+            self.plan.kept.push(Kept {
+                path: (*path).clone(),
                 resource: resource.clone(),
-                path: artifact.path.clone(),
                 reason,
             });
-        };
-        let found = observed.files.get(&artifact.path);
-        let is_new = match found.unwrap_or(&Observation::Absent) {
-            Observation::Absent => true,
-            Observation::Present(hash) if *hash == ContentHash::of(&artifact.bytes) => false,
-            Observation::Present(_) | Observation::CaseAlias(_) => {
-                block(BlockerReason::Conflict);
-                continue;
+            if self.current.mode == Mode::Clean
+                && let Some(record) = self.current.records.get(*path)
+            {
+                self.plan.records.insert((*path).clone(), record.clone());
             }
-            Observation::Blocked(reason) => {
-                block(BlockerReason::Blocked(reason.clone()));
-                continue;
+        }
+    }
+
+    /// Rows 1 to 7 and 12: what is wanted.
+    fn want(&mut self, artifact: &Artifact) {
+        let path = &artifact.path;
+        let hash = ContentHash::of(&artifact.bytes);
+        let record = self.current.records.get(path);
+        let progress = self.changes.entry(artifact.resource.clone()).or_default();
+        progress.is_wanted = true;
+        progress.is_known |= record.is_some();
+
+        let deleted = &self.deleted;
+        let is_cleared = |reason: &BlockReason| match reason {
+            BlockReason::Symlink(_) => false,
+            BlockReason::ParentIsFile(parent) => deleted.contains(parent),
+            BlockReason::IsFolder { files, folders } => {
+                files.is_subset(deleted) && folders.is_subset(self.current.folders)
             }
         };
-        let change = changes.entry(resource).or_insert_with(|| Change {
-            resource: resource.clone(),
-            action: Action::Adopt,
-            operations: Vec::new(),
-            adopted: Vec::new(),
-        });
-        if is_new {
-            change.operations.push(FileOp::Write {
-                path: artifact.path.clone(),
+        let found = match self.current.observed.at(path) {
+            Observation::CaseAlias(other) if deleted.contains(other) => &Observation::Absent,
+            Observation::Blocked(reason) if is_cleared(reason) => &Observation::Absent,
+            found => found,
+        };
+        let origin = record.map_or(Origin::Created, |record| record.origin);
+        let (before, origin) = match (record, found) {
+            (_, Observation::Absent) => (Some(None), Origin::Created),
+            (None, Observation::Present(found)) if *found == hash => {
+                progress.adopted.push(path.clone());
+                (None, Origin::Adopted)
+            }
+            (Some(record), Observation::Present(found)) if *found == hash => {
+                let is_ours = record.hash == hash;
+                (None, if is_ours { origin } else { Origin::Adopted })
+            }
+            (Some(record), Observation::Present(found))
+                if *found == record.hash || self.current.force.covers(path) =>
+            {
+                (Some(Some(*found)), origin)
+            }
+            (None, Observation::Present(found))
+                if self.current.force.destinations.contains(path) =>
+            {
+                (Some(Some(*found)), Origin::Created)
+            }
+            (record, found) => {
+                self.plan.blockers.push(Blocker {
+                    resource: artifact.resource.clone(),
+                    path: path.clone(),
+                    reason: match found {
+                        Observation::Blocked(reason) => BlockerReason::Blocked(reason.clone()),
+                        Observation::CaseAlias(other) => BlockerReason::OtherCase(other.clone()),
+                        _ if record.is_some() => BlockerReason::Drift,
+                        _ => BlockerReason::Conflict,
+                    },
+                });
+                return;
+            }
+        };
+        if let Some(before) = before {
+            progress.operations.push(FileOp::Write {
+                path: path.clone(),
                 bytes: artifact.bytes.clone(),
                 executable: artifact.executable,
                 visibility: artifact.visibility,
+                before,
             });
-        } else {
-            change.adopted.push(artifact.path.clone());
         }
-        change.action = match (change.operations.is_empty(), change.adopted.is_empty()) {
-            (true, _) => Action::Adopt,
-            (false, true) => Action::Create,
-            (false, false) => Action::Update,
+        let record = Record {
+            hash,
+            resource: artifact.resource.clone(),
+            origin,
         };
+        self.plan.records.insert(path.clone(), record);
     }
-    TargetPlan {
-        target,
-        mode: desired.mode().to_owned(),
-        changes: changes.into_values().collect(),
-        blockers,
+
+    fn finish(mut self) -> TargetPlan {
+        for (resource, mut progress) in self.changes {
+            let action = match (progress.operations.is_empty(), progress.adopted.is_empty()) {
+                (true, true) => continue,
+                (true, false) => Action::Adopt,
+                _ if !progress.is_wanted => Action::Delete,
+                (false, true) if !progress.is_known => Action::Create,
+                _ => Action::Update,
+            };
+            progress.operations.sort_by(|a, b| a.path().cmp(b.path()));
+            self.plan.changes.push(Change {
+                resource,
+                action,
+                operations: progress.operations,
+                adopted: progress.adopted,
+            });
+        }
+        self.plan
     }
+}
+
+fn kept_note(
+    resource: &ResourceId,
+    reason: KeptReason,
+    paths: &[&RelPath],
+    mode: Mode,
+) -> Diagnostic {
+    let (code, why) = match reason {
+        KeptReason::Adopted => (KEPT_ADOPTED, "ya existía antes de Hydor"),
+        KeptReason::Blocked => (KEPT_BLOCKED, "no se puede borrar sin riesgo"),
+        KeptReason::Edited => (KEPT_EDITED, "alguien lo editó"),
+    };
+    let paths: Vec<String> = paths.iter().map(|path| format!("`{path}`")).collect();
+    let paths = paths.join(", ");
+    let (message, help) = match mode {
+        Mode::Sync => (
+            format!("Hydor deja de gestionar `{resource}` y lo conserva, porque {why}: {paths}"),
+            "bórralo a mano si ya no lo quieres",
+        ),
+        Mode::Clean => (
+            format!("se conserva `{resource}`, porque {why}: {paths}"),
+            match reason {
+                KeptReason::Blocked => "revisa esa ruta y repite la orden",
+                _ => "ejecuta `hydor clean --force` para borrarlo también",
+            },
+        ),
+    };
+    Diagnostic::warning(code, message, help).with_resource(resource.clone())
 }
 
 impl Plan {
     /// Hash that identifies exactly what this plan would do.
     pub fn hash(&self) -> ContentHash {
         let mut hasher = FieldHasher::new("hydor-plan-v1");
+        let mut field = |text: String| hasher.field(text.as_bytes());
         for plan in &self.targets {
-            hasher.field(plan.target.as_str().as_bytes());
-            hasher.field(plan.mode.as_bytes());
+            field(format!("target {} {}", plan.target, plan.mode));
             for change in &plan.changes {
-                hasher.field(format!("change {}", change.resource).as_bytes());
-                for FileOp::Write {
-                    path,
-                    bytes,
-                    executable,
-                    visibility: _,
-                } in &change.operations
-                {
-                    hasher.field(format!("write {path}").as_bytes());
-                    hasher.field(bytes);
-                    hasher.field(&[u8::from(*executable)]);
+                field(format!("change {}", change.resource));
+                for operation in &change.operations {
+                    let before = operation.before();
+                    let after = match operation {
+                        FileOp::Write {
+                            bytes, executable, ..
+                        } => format!("{} {executable}", ContentHash::of(bytes)),
+                        FileOp::Delete { .. } => "nothing".to_owned(),
+                    };
+                    let before =
+                        before.map_or_else(|| "nothing".to_owned(), |hash| hash.to_string());
+                    field(format!("file {} {before} {after}", operation.path()));
                 }
                 for path in &change.adopted {
-                    hasher.field(format!("adopt {path}").as_bytes());
+                    field(format!("adopt {path}"));
                 }
             }
             for blocker in &plan.blockers {
-                hasher.field(format!("block {} {:?}", blocker.path, blocker.reason).as_bytes());
+                let code = blocker.diagnostic().code;
+                field(format!("block {} {code}", blocker.path));
             }
         }
         hasher.finish()
@@ -215,11 +561,17 @@ impl Plan {
     /// Whether applying it would change something. In a project without state, what each machine
     /// generates for itself does not count.
     pub fn has_changes(&self, has_state: bool) -> bool {
-        self.targets
-            .iter()
-            .flat_map(|plan| &plan.changes)
-            .flat_map(|change| &change.operations)
-            .any(|FileOp::Write { visibility, .. }| has_state || *visibility == Visibility::Shared)
+        let changes = self.targets.iter().flat_map(|plan| &plan.changes);
+        let mut operations = changes.flat_map(|change| &change.operations);
+        operations.any(|operation| match operation {
+            FileOp::Write { visibility, .. } => has_state || *visibility == Visibility::Shared,
+            FileOp::Delete { .. } => true,
+        })
+    }
+
+    /// Whether something stops it.
+    pub fn is_blocked(&self) -> bool {
+        self.targets.iter().any(|plan| !plan.blockers.is_empty())
     }
 }
 
@@ -231,14 +583,28 @@ impl Blocker {
             BlockerReason::Conflict => Diagnostic::error(
                 CONFLICT,
                 format!("`{path}` ya existe y no lo creó Hydor"),
-                "muévelo o bórralo, o quita el recurso del pack",
+                format!(
+                    "para usar la versión del pack: `hydor sync --force={path}`; para conservar la tuya, quita el recurso del pack"
+                ),
+            ),
+            BlockerReason::OtherCase(other) => Diagnostic::error(
+                CONFLICT,
+                format!("`{path}` ya existe con otras mayúsculas: `{other}`"),
+                "cambia el nombre de ese archivo o muévelo",
+            ),
+            BlockerReason::Drift => Diagnostic::error(
+                DRIFT,
+                format!("`{path}` cambió desde el último sync"),
+                format!(
+                    "para usar la versión del pack: `hydor sync --force={path}`; para conservar la tuya, quita el recurso del pack"
+                ),
             ),
             BlockerReason::Blocked(BlockReason::Symlink(link)) => Diagnostic::error(
                 BLOCKED_PATH,
                 format!("`{path}` pasa por el enlace simbólico `{link}`"),
                 "sustituye el enlace por una carpeta o un archivo real",
             ),
-            BlockerReason::Blocked(BlockReason::IsFolder) => Diagnostic::error(
+            BlockerReason::Blocked(BlockReason::IsFolder { .. }) => Diagnostic::error(
                 BLOCKED_PATH,
                 format!("`{path}` es una carpeta y Hydor necesita un archivo"),
                 "mueve o borra esa carpeta",
@@ -256,8 +622,8 @@ impl Blocker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostic::Location;
     use crate::id::{Name, ResourceKind};
-    use crate::target::Artifact;
 
     fn path(text: &str) -> RelPath {
         RelPath::parse(text).unwrap()
@@ -271,160 +637,606 @@ mod tests {
         }
     }
 
-    fn desired(files: &[(&str, &str, &str)]) -> DesiredState {
-        let artifacts = files.iter().map(|(name, file, text)| Artifact {
-            resource: resource(name),
-            visibility: Visibility::Private,
-            path: path(file),
-            bytes: text.as_bytes().to_vec(),
-            executable: false,
-        });
-        DesiredState::new("loose", artifacts.collect(), BTreeMap::new()).unwrap()
-    }
-
-    fn observed(files: &[(&str, Observation)]) -> Observed {
-        Observed {
-            files: files
-                .iter()
-                .map(|(file, found)| (path(file), found.clone()))
-                .collect(),
-        }
+    fn hash(text: &str) -> ContentHash {
+        ContentHash::of(text.as_bytes())
     }
 
     fn present(text: &str) -> Observation {
-        Observation::Present(ContentHash::of(text.as_bytes()))
+        Observation::Present(hash(text))
     }
 
-    fn run(desired: &DesiredState, observed: &Observed) -> TargetPlan {
-        reconcile(TargetId::new("claude"), desired, observed)
+    fn record(owner: &str, text: &str, origin: Origin) -> Record {
+        Record {
+            hash: hash(text),
+            resource: resource(owner),
+            origin,
+        }
     }
 
-    fn written(change: &Change) -> Vec<&str> {
-        let FileOp::Write { path, .. } = &change.operations[0];
-        assert_eq!(change.operations.len(), 1);
-        vec![path.as_str()]
+    /// Project where every file belongs to the resource `a` unless it says otherwise.
+    #[derive(Default)]
+    struct Case {
+        desired: Vec<(&'static str, &'static str, &'static str)>,
+        records: BTreeMap<RelPath, Record>,
+        folders: BTreeSet<RelPath>,
+        temps: Vec<RelPath>,
+        observed: Observed,
+        mode: Mode,
+        force: Force,
+    }
+
+    impl Case {
+        fn wants(mut self, owner: &'static str, file: &'static str, text: &'static str) -> Self {
+            self.desired.push((owner, file, text));
+            self
+        }
+
+        fn knows(mut self, file: &str, record: Record) -> Self {
+            self.records.insert(path(file), record);
+            self
+        }
+
+        fn created(self, file: &str, text: &str) -> Self {
+            self.knows(file, record("a", text, Origin::Created))
+        }
+
+        fn adopted(self, file: &str, text: &str) -> Self {
+            self.knows(file, record("a", text, Origin::Adopted))
+        }
+
+        fn sees(mut self, file: &str, found: Observation) -> Self {
+            self.observed.files.insert(path(file), found);
+            self
+        }
+
+        fn cleans(mut self) -> Self {
+            self.mode = Mode::Clean;
+            self
+        }
+
+        fn forces(mut self, file: Option<&str>) -> Self {
+            self.force.managed = file.is_none();
+            self.force.destinations.extend(file.map(path));
+            self
+        }
+
+        fn plan(&self) -> TargetPlan {
+            let artifacts = self.desired.iter().map(|(owner, file, text)| Artifact {
+                resource: resource(owner),
+                visibility: Visibility::Private,
+                path: path(file),
+                source: Location::start(*file),
+                bytes: text.as_bytes().to_vec(),
+                executable: false,
+            });
+            let desired = DesiredState::new("loose", artifacts.collect(), BTreeMap::new());
+            let current = Current {
+                records: &self.records,
+                folders: &self.folders,
+                temps: &self.temps,
+                observed: &self.observed,
+                mode: self.mode,
+                force: &self.force,
+            };
+            reconcile(TargetId::new("claude"), &desired.unwrap(), current)
+        }
+    }
+
+    /// Operations as text: `+x` creates, `~x` replaces and `-x` deletes.
+    fn operations(plan: &TargetPlan) -> Vec<String> {
+        let operations = plan.changes.iter().flat_map(|change| &change.operations);
+        operations
+            .map(|operation| match operation {
+                FileOp::Write { path, before, .. } => {
+                    format!("{}{path}", if before.is_some() { "~" } else { "+" })
+                }
+                FileOp::Delete { path, .. } => format!("-{path}"),
+            })
+            .collect()
+    }
+
+    fn assert_nothing(plan: &TargetPlan) {
+        assert_eq!(operations(plan), Vec::<String>::new());
+        assert_eq!((plan.blockers.len(), plan.notes.len()), (0, 0));
+    }
+
+    fn blocked_by(plan: &TargetPlan) -> BlockerReason {
+        assert_eq!(
+            (plan.changes.len(), plan.blockers.len()),
+            (0, 1),
+            "{plan:?}"
+        );
+        plan.blockers[0].reason.clone()
+    }
+
+    fn kept(plan: &TargetPlan) -> Code {
+        assert_eq!(
+            (operations(plan).len(), plan.notes.len()),
+            (0, 1),
+            "{plan:?}"
+        );
+        assert!(plan.records.is_empty() && plan.blockers.is_empty());
+        plan.notes[0].code
     }
 
     #[test]
     fn row_01_creates() {
-        let plan = run(
-            &desired(&[("a", "x", "uno")]),
-            &observed(&[("x", Observation::Absent)]),
-        );
-        let [change] = plan.changes.as_slice() else {
-            panic!("expected one change: {plan:?}")
-        };
+        let plan = Case::default().wants("a", "x", "uno").plan();
+        assert_eq!(operations(&plan), ["+x"]);
+        assert_eq!(plan.changes[0].action, Action::Create);
         assert_eq!(
-            (change.action, written(change)),
-            (Action::Create, vec!["x"])
+            plan.records[&path("x")],
+            record("a", "uno", Origin::Created)
         );
-        assert!(plan.blockers.is_empty());
     }
 
     #[test]
     fn row_02_adopts() {
-        let plan = run(
-            &desired(&[("a", "x", "uno")]),
-            &observed(&[("x", present("uno"))]),
+        let plan = Case::default()
+            .wants("a", "x", "uno")
+            .sees("x", present("uno"))
+            .plan();
+        assert_nothing(&plan);
+        assert_eq!(plan.changes[0].action, Action::Adopt);
+        assert_eq!(plan.changes[0].adopted, [path("x")]);
+        assert_eq!(
+            plan.records[&path("x")],
+            record("a", "uno", Origin::Adopted)
         );
-        let change = &plan.changes[0];
-        assert_eq!(change.action, Action::Adopt);
-        assert!(change.operations.is_empty());
-        assert_eq!(change.adopted, [path("x")]);
     }
 
     #[test]
     fn row_03_reports_conflict() {
-        for found in [present("otro"), Observation::CaseAlias(path("X"))] {
-            let plan = run(&desired(&[("a", "x", "uno")]), &observed(&[("x", found)]));
+        let case = Case::default()
+            .wants("a", "x", "uno")
+            .sees("x", present("mío"));
+        assert_eq!(blocked_by(&case.plan()), BlockerReason::Conflict);
+    }
+
+    #[test]
+    fn row_04_restores() {
+        for origin in [Origin::Created, Origin::Adopted] {
+            let case = Case::default()
+                .wants("a", "x", "uno")
+                .knows("x", record("a", "uno", origin));
+            let plan = case.plan();
+            assert_eq!(operations(&plan), ["+x"]);
+            assert_eq!(plan.changes[0].action, Action::Update);
+            assert_eq!(
+                plan.records[&path("x")],
+                record("a", "uno", Origin::Created)
+            );
+        }
+    }
+
+    #[test]
+    fn row_05_does_nothing() {
+        for (origin, old, expected) in [
+            (Origin::Created, "uno", Origin::Created),
+            (Origin::Adopted, "uno", Origin::Adopted),
+            (Origin::Created, "viejo", Origin::Adopted),
+        ] {
+            let known = record("a", old, origin);
+            let case = Case::default().wants("a", "x", "uno").knows("x", known);
+            let plan = case.sees("x", present("uno")).plan();
+            assert_nothing(&plan);
             assert!(plan.changes.is_empty());
-            assert_eq!(plan.blockers[0].reason, BlockerReason::Conflict);
-            assert_eq!(plan.blockers[0].diagnostic().code, CONFLICT);
+            assert_eq!(plan.records[&path("x")], record("a", "uno", expected));
+        }
+    }
+
+    #[test]
+    fn row_06_updates_and_keeps_origin() {
+        for origin in [Origin::Created, Origin::Adopted] {
+            let case = Case::default()
+                .wants("a", "x", "dos")
+                .knows("x", record("a", "uno", origin));
+            let plan = case.sees("x", present("uno")).plan();
+            assert_eq!(operations(&plan), ["~x"]);
+            assert_eq!(plan.changes[0].operations[0].before(), Some(hash("uno")));
+            assert_eq!(plan.records[&path("x")], record("a", "dos", origin));
+        }
+    }
+
+    #[test]
+    fn row_07_reports_drift() {
+        let case = Case::default().wants("a", "x", "dos").created("x", "uno");
+        let plan = case.sees("x", present("editado")).plan();
+        assert_eq!(blocked_by(&plan), BlockerReason::Drift);
+        assert_eq!(plan.blockers[0].diagnostic().code, DRIFT);
+    }
+
+    #[test]
+    fn row_08_forgets() {
+        let plan = Case::default().created("x", "uno").plan();
+        assert_nothing(&plan);
+        assert!(plan.records.is_empty() && plan.changes.is_empty());
+    }
+
+    #[test]
+    fn row_09_deletes() {
+        let plan = Case::default()
+            .created("x", "uno")
+            .sees("x", present("uno"))
+            .plan();
+        assert_eq!(operations(&plan), ["-x"]);
+        assert_eq!(plan.changes[0].action, Action::Delete);
+        assert!(plan.records.is_empty());
+    }
+
+    #[test]
+    fn row_10_keeps_edited() {
+        let case = Case::default().created("x", "uno");
+        assert_eq!(
+            kept(&case.sees("x", present("editado")).plan()),
+            KEPT_EDITED
+        );
+        let case = Case::default().created("x", "uno");
+        let renamed = Observation::CaseAlias(path("X"));
+        assert_eq!(kept(&case.sees("x", renamed).plan()), KEPT_EDITED);
+    }
+
+    #[test]
+    fn row_11_keeps_adopted() {
+        for found in ["uno", "editado"] {
+            let case = Case::default()
+                .adopted("x", "uno")
+                .sees("x", present(found));
+            assert_eq!(kept(&case.plan()), KEPT_ADOPTED);
         }
     }
 
     #[test]
     fn row_12_blocks() {
+        let folder = BlockReason::IsFolder {
+            files: BTreeSet::from([path("x/mío")]),
+            folders: BTreeSet::from([path("x")]),
+        };
         for reason in [
             BlockReason::Symlink(path("x")),
-            BlockReason::IsFolder,
-            BlockReason::ParentIsFile(path("x")),
+            folder,
+            BlockReason::ParentIsFile(path("y")),
         ] {
-            let plan = run(
-                &desired(&[("a", "x/y", "uno")]),
-                &observed(&[("x/y", Observation::Blocked(reason.clone()))]),
-            );
-            assert_eq!(plan.blockers[0].reason, BlockerReason::Blocked(reason));
-            let found = plan.blockers[0].diagnostic();
-            assert_eq!(found.code, BLOCKED_PATH);
-            assert_eq!(found.resource.as_deref(), Some(&resource("a")));
+            let blocked = Observation::Blocked(reason.clone());
+            let new = Case::default()
+                .wants("a", "x", "uno")
+                .sees("x", blocked.clone());
+            let known = Case::default().wants("a", "x", "uno").created("x", "uno");
+            for case in [new, known.sees("x", blocked)] {
+                let plan = case.plan();
+                assert_eq!(blocked_by(&plan), BlockerReason::Blocked(reason.clone()));
+                assert_eq!(plan.blockers[0].diagnostic().code, BLOCKED_PATH);
+            }
         }
     }
 
     #[test]
-    fn joins_files_of_a_resource_in_one_change() {
-        let wanted = desired(&[("b", "b/1", "uno"), ("a", "z", "tres"), ("b", "b/2", "dos")]);
-        let found = observed(&[
-            ("b/1", present("uno")),
-            ("b/2", Observation::Absent),
-            ("z", Observation::Absent),
-        ]);
-        let plan = run(&wanted, &found);
-        let summary: Vec<_> = plan
-            .changes
-            .iter()
-            .map(|change| {
-                (
-                    change.resource.name.as_str(),
-                    change.action,
-                    written(change),
-                )
-            })
-            .collect();
+    fn folder_with_something_else_is_never_replaced() {
+        let folder = Observation::Blocked(BlockReason::IsFolder {
+            files: BTreeSet::from([path("docs/a"), path("docs/mío")]),
+            folders: BTreeSet::from([path("docs")]),
+        });
+        let mut case = Case::default()
+            .wants("a", "docs", "dos")
+            .created("docs/a", "uno");
+        case.folders.insert(path("docs"));
+        let case = case.sees("docs/a", present("uno")).sees("docs", folder);
+        assert_eq!(case.plan().blockers.len(), 1);
+    }
+
+    #[test]
+    fn leftover_temporaries_do_not_block() {
+        let folder = Observation::Blocked(BlockReason::IsFolder {
+            files: BTreeSet::from([path("docs/.hydor-0001.tmp")]),
+            folders: BTreeSet::from([path("docs")]),
+        });
+        let mut case = Case::default()
+            .wants("a", "docs", "dos")
+            .sees("docs", folder);
+        case.folders.insert(path("docs"));
+        assert_eq!(case.plan().blockers.len(), 1);
+        case.temps.push(path("docs/.hydor-0001.tmp"));
+        assert_eq!(operations(&case.plan()), ["+docs"]);
+    }
+
+    #[test]
+    fn row_14_forgets_blocked() {
+        let link = Observation::Blocked(BlockReason::Symlink(path("x")));
+        let plan = Case::default()
+            .created("x/y", "uno")
+            .sees("x/y", link)
+            .plan();
+        assert_eq!(kept(&plan), KEPT_BLOCKED);
+    }
+
+    #[test]
+    fn forced_row_03() {
+        let case = || {
+            Case::default()
+                .wants("a", "x", "uno")
+                .sees("x", present("mío"))
+        };
+        let plan = case().forces(Some("x")).plan();
+        assert_eq!(operations(&plan), ["~x"]);
+        assert_eq!(plan.changes[0].operations[0].before(), Some(hash("mío")));
         assert_eq!(
-            summary,
-            [
-                ("a", Action::Create, vec!["z"]),
-                ("b", Action::Update, vec!["b/2"])
-            ]
+            plan.records[&path("x")],
+            record("a", "uno", Origin::Created)
+        );
+        assert_eq!(
+            blocked_by(&case().forces(Some("y")).plan()),
+            BlockerReason::Conflict
+        );
+        assert_eq!(
+            blocked_by(&case().forces(None).plan()),
+            BlockerReason::Conflict
         );
     }
 
     #[test]
-    fn hash_identifies_the_plan() {
-        let plan = |text: &str, found| Plan {
-            targets: vec![run(
-                &desired(&[("a", "x", text)]),
-                &observed(&[("x", found)]),
-            )],
+    fn forced_row_07() {
+        let case = || {
+            let case = Case::default().wants("a", "x", "dos").created("x", "uno");
+            case.sees("x", present("editado"))
         };
-        let create = plan("uno", Observation::Absent);
-        let mut executable = create.clone();
-        for FileOp::Write { executable, .. } in &mut executable.targets[0].changes[0].operations {
-            *executable = true;
+        for file in [None, Some("x")] {
+            let plan = case().forces(file).plan();
+            assert_eq!(operations(&plan), ["~x"]);
+            assert_eq!(
+                plan.changes[0].operations[0].before(),
+                Some(hash("editado"))
+            );
         }
-        assert_ne!(create.hash(), executable.hash());
-        assert_eq!(create.hash(), plan("uno", Observation::Absent).hash());
-        for other in [
-            plan("dos", Observation::Absent),
-            plan("uno", present("uno")),
-            plan("uno", present("dos")),
-        ] {
-            assert_ne!(create.hash(), other.hash());
+        assert_eq!(
+            blocked_by(&case().forces(Some("y")).plan()),
+            BlockerReason::Drift
+        );
+    }
+
+    #[test]
+    fn forced_row_10() {
+        let case = || {
+            Case::default()
+                .created("x", "uno")
+                .sees("x", present("editado"))
+        };
+        for file in [None, Some("x")] {
+            let plan = case().forces(file).plan();
+            assert_eq!(operations(&plan), ["-x"]);
+            assert_eq!(
+                plan.changes[0].operations[0].before(),
+                Some(hash("editado"))
+            );
+            assert!(plan.kept.is_empty() && plan.notes.is_empty());
         }
     }
 
     #[test]
+    fn sync_force_keeps_adopted() {
+        for file in [None, Some("x")] {
+            let case = Case::default()
+                .adopted("x", "uno")
+                .sees("x", present("uno"));
+            assert_eq!(kept(&case.forces(file).plan()), KEPT_ADOPTED);
+        }
+    }
+
+    #[test]
+    fn force_never_lifts_blocked_paths_or_other_case() {
+        let link = Observation::Blocked(BlockReason::Symlink(path("x")));
+        for found in [link, Observation::CaseAlias(path("X"))] {
+            let case = Case::default()
+                .wants("a", "x", "uno")
+                .sees("x", found.clone());
+            let mut case = case.forces(Some("x"));
+            case.force.managed = true;
+            assert_eq!(case.plan().blockers.len(), 1, "{found:?}");
+            let case = Case::default()
+                .created("x", "uno")
+                .sees("x", found.clone())
+                .forces(None);
+            assert_eq!(operations(&case.plan()), Vec::<String>::new(), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn clean_keeps_the_record_of_what_it_keeps() {
+        let link = Observation::Blocked(BlockReason::Symlink(path("s")));
+        for (origin, found, reason) in [
+            (Origin::Created, present("editado"), KeptReason::Edited),
+            (Origin::Adopted, present("uno"), KeptReason::Adopted),
+            (Origin::Created, link, KeptReason::Blocked),
+        ] {
+            let case = Case::default()
+                .knows("s/x", record("a", "uno", origin))
+                .cleans();
+            let case = case.created("s/same", "dos").created("s/gone", "tres");
+            let plan = case
+                .sees("s/x", found)
+                .sees("s/same", present("dos"))
+                .plan();
+            assert_eq!(operations(&plan), Vec::<String>::new());
+            let files: Vec<&str> = plan.kept.iter().map(|kept| kept.path.as_str()).collect();
+            assert_eq!(files, ["s/same", "s/x"]);
+            assert!(plan.kept.iter().all(|kept| kept.reason == reason));
+            let records: Vec<&str> = plan.records.keys().map(RelPath::as_str).collect();
+            assert_eq!(records, ["s/same", "s/x"]);
+        }
+    }
+
+    #[test]
+    fn clean_force_deletes_everything_it_can() {
+        let case = Case::default()
+            .created("s/x", "uno")
+            .adopted("s/y", "dos")
+            .sees("s/x", present("editado"))
+            .sees("s/y", present("dos"));
+        let plan = case.cleans().forces(None).plan();
+        assert_eq!(operations(&plan), ["-s/x", "-s/y"]);
+        assert!(plan.kept.is_empty() && plan.records.is_empty());
+    }
+
+    #[test]
+    fn kept_artifact_keeps_whole_resource() {
+        let case = Case::default()
+            .created("s/edited", "uno")
+            .created("s/same", "dos")
+            .sees("s/edited", present("editado"))
+            .sees("s/same", present("dos"));
+        let plan = case.plan();
+        assert_eq!(kept(&plan), KEPT_EDITED);
+        let message = &plan.notes[0].message;
+        assert!(message.contains("p:skill/a"), "{message}");
+    }
+
+    #[test]
+    fn dropped_file_of_a_wanted_resource_is_deleted_alone() {
+        let case = Case::default()
+            .wants("a", "s/main", "uno")
+            .created("s/main", "uno")
+            .created("s/edited", "x")
+            .created("s/old", "dos")
+            .sees("s/main", present("uno"))
+            .sees("s/edited", present("editado"))
+            .sees("s/old", present("dos"));
+        let plan = case.plan();
+        assert_eq!(operations(&plan), ["-s/old"]);
+        assert_eq!(plan.changes[0].action, Action::Update);
+        assert_eq!(plan.notes[0].code, KEPT_EDITED);
+    }
+
+    #[test]
+    fn renames_when_only_case_changes() {
+        let alias = Observation::CaseAlias(path("Guide"));
+        let case = Case::default()
+            .wants("a", "guide", "dos")
+            .sees("guide", alias.clone());
+        assert_eq!(
+            blocked_by(&case.plan()),
+            BlockerReason::OtherCase(path("Guide"))
+        );
+        let case = case.created("Guide", "uno").sees("Guide", present("uno"));
+        assert_eq!(operations(&case.plan()), ["-Guide", "+guide"]);
+    }
+
+    #[test]
+    fn file_becomes_folder() {
+        let below = Observation::Blocked(BlockReason::ParentIsFile(path("docs")));
+        let case = Case::default()
+            .wants("a", "docs/a", "dos")
+            .created("docs", "uno")
+            .sees("docs", present("uno"))
+            .sees("docs/a", below);
+        assert_eq!(operations(&case.plan()), ["-docs", "+docs/a"]);
+    }
+
+    #[test]
+    fn folder_becomes_file() {
+        let folder = Observation::Blocked(BlockReason::IsFolder {
+            files: BTreeSet::from([path("docs/a")]),
+            folders: BTreeSet::from([path("docs")]),
+        });
+        let mut case = Case::default()
+            .wants("a", "docs", "dos")
+            .created("docs/a", "uno")
+            .sees("docs/a", present("uno"))
+            .sees("docs", folder);
+        assert!(matches!(
+            case.plan().blockers[0].reason,
+            BlockerReason::Blocked(BlockReason::IsFolder { .. })
+        ));
+        case.folders.insert(path("docs"));
+        assert_eq!(operations(&case.plan()), ["+docs", "-docs/a"]);
+    }
+
+    #[test]
+    fn owner_moves_to_other_pack() {
+        let same = Case::default().wants("b", "x", "uno").created("x", "uno");
+        let plan = same.sees("x", present("uno")).plan();
+        assert_nothing(&plan);
+        assert_eq!(
+            plan.records[&path("x")],
+            record("b", "uno", Origin::Created)
+        );
+
+        let other = Case::default().wants("b", "x", "dos").created("x", "uno");
+        let plan = other.sees("x", present("uno")).plan();
+        assert_eq!(operations(&plan), ["~x"]);
+        assert_eq!(
+            plan.records[&path("x")],
+            record("b", "dos", Origin::Created)
+        );
+    }
+
+    #[test]
+    fn joins_files_of_a_resource_in_one_change() {
+        let case = Case::default()
+            .wants("b", "b/1", "uno")
+            .wants("a", "z", "tres")
+            .wants("b", "b/2", "dos")
+            .sees("b/1", present("uno"));
+        let plan = case.plan();
+        let summary = plan.changes.iter().map(|change| {
+            (
+                change.resource.name.as_str(),
+                change.action,
+                change.operations.len(),
+            )
+        });
+        let summary: Vec<_> = summary.collect();
+        assert_eq!(
+            summary,
+            [("a", Action::Create, 1), ("b", Action::Update, 1)]
+        );
+    }
+
+    fn whole(case: &Case) -> Plan {
+        Plan {
+            targets: vec![case.plan()],
+        }
+    }
+
+    #[test]
+    fn hash_identifies_the_plan() {
+        let create = || Case::default().wants("a", "x", "uno");
+        let plan = whole(&create());
+        assert_eq!(plan.hash(), whole(&create()).hash());
+        let mut executable = plan.clone();
+        for operation in &mut executable.targets[0].changes[0].operations {
+            if let FileOp::Write { executable, .. } = operation {
+                *executable = true;
+            }
+        }
+        let others = [
+            executable,
+            whole(&Case::default().wants("a", "x", "dos")),
+            whole(&Case::default().wants("a", "y", "uno")),
+            whole(&create().sees("x", present("uno"))),
+            whole(&create().sees("x", present("mío"))),
+            whole(&create().created("x", "viejo").sees("x", present("viejo"))),
+            whole(
+                &Case::default()
+                    .created("x", "uno")
+                    .sees("x", present("uno")),
+            ),
+        ];
+        let hashes: BTreeSet<ContentHash> = others.iter().map(Plan::hash).collect();
+        assert_eq!(hashes.len(), others.len());
+        assert!(!hashes.contains(&plan.hash()));
+    }
+
+    #[test]
     fn private_files_only_count_with_state() {
-        let plan = |found| Plan {
-            targets: vec![run(
-                &desired(&[("a", "x", "uno")]),
-                &observed(&[("x", found)]),
-            )],
-        };
-        let create = plan(Observation::Absent);
+        let create = whole(&Case::default().wants("a", "x", "uno"));
         assert!(create.has_changes(true));
         assert!(!create.has_changes(false));
-        assert!(!plan(present("uno")).has_changes(true));
+        let adopt = Case::default()
+            .wants("a", "x", "uno")
+            .sees("x", present("uno"));
+        assert!(!whole(&adopt).has_changes(true));
+        let delete = Case::default()
+            .created("x", "uno")
+            .sees("x", present("uno"));
+        assert!(whole(&delete).has_changes(true));
     }
 }

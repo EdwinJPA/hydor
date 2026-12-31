@@ -1,28 +1,33 @@
 //! Results as text.
 
-use hydor_core::reconcile::{FileOp, TargetPlan};
+use hydor_core::reconcile::{FileOp, Plan, TargetPlan};
 
-use super::style::{Color, paint};
-use crate::app::plan::Report;
+use super::diff;
+use super::style::{Color, paint, safe};
+use crate::app::plan;
+use crate::app::project::Project;
+use crate::app::status::{Situation, situation};
+use crate::app::sync::Report;
+
+/// A plan and, if the user asked for it, its differences.
+pub(crate) fn plan(report: &plan::Report, color: bool) -> String {
+    let mut text = summary(&report.project, color);
+    if let Some(replaced) = &report.replaced {
+        text.push_str(&diff::render(&report.project.plan, replaced, color));
+    }
+    text
+}
 
 /// A plan, grouped by target and file.
-pub(crate) fn plan(report: &Report, color: bool) -> String {
+fn summary(project: &Project, color: bool) -> String {
     let mut text = String::new();
     let mut changes = 0;
     let mut blocked = 0;
-    for target in &report.plan.targets {
+    for target in &project.plan.targets {
         let lines = lines(target);
-        let width = lines.iter().map(|line| line.path.chars().count()).max();
-        let width = width.unwrap_or_default();
         text.push_str(&format!("{} ({})\n", target.target, target.mode));
-        for line in &lines {
-            let sign = paint(line.sign, line.color, color);
-            text.push_str(&format!(
-                "  {sign} {:width$}  {}\n",
-                line.path, line.resource
-            ));
-        }
-        changes += lines.iter().filter(|line| line.sign == "+").count();
+        text.push_str(&table(&lines, color));
+        changes += lines.iter().filter(|line| line.is_change).count();
         blocked += target.blockers.len();
     }
     text.push('\n');
@@ -31,6 +36,9 @@ pub(crate) fn plan(report: &Report, color: bool) -> String {
         1 => "1 cambio".to_owned(),
         _ => format!("{changes} cambios"),
     });
+    if project.lock_changed {
+        text.push_str("; hydor.lock se actualiza");
+    }
     text.push_str(match blocked {
         0 => "\n",
         1 => "; 1 destino bloqueado impide aplicar el plan\n",
@@ -39,43 +47,114 @@ pub(crate) fn plan(report: &Report, color: bool) -> String {
     text
 }
 
+/// A plan and whether it was applied.
+pub(crate) fn sync(report: &Report, color: bool) -> String {
+    let mut text = summary(&report.project, color);
+    if report.applied && report.project.has_changes() {
+        text.push_str("Aplicado\n");
+    }
+    text
+}
+
+/// What was deleted and what stays.
+pub(crate) fn clean(plan: &Plan, color: bool) -> String {
+    let mut lines = Vec::new();
+    for target in &plan.targets {
+        lines.extend(self::lines(target));
+        lines.extend(target.kept.iter().map(|kept| Line {
+            path: kept.path.to_string(),
+            sign: "=",
+            color: Color::Blue,
+            note: format!("{}  (se conserva)", kept.resource),
+            is_change: false,
+        }));
+    }
+    if lines.is_empty() {
+        return "No hay nada que limpiar\n".to_owned();
+    }
+    lines.sort_by(|a, b| a.path.cmp(&b.path));
+    let deleted = lines.iter().filter(|line| line.is_change).count();
+    let kept = lines.len() - deleted;
+    let table = table(&lines, color);
+    format!("{table}\nBorrados: {deleted}. Conservados: {kept}.\n")
+}
+
+/// Packs and situation of each resource.
+pub(crate) fn status(project: &Project, color: bool) -> String {
+    let mut text = "Packs\n".to_owned();
+    let width = project.packs.keys().map(|name| name.as_str().len()).max();
+    let width = width.unwrap_or_default();
+    for (name, pack) in &project.packs {
+        let version = pack.info.version.as_deref().unwrap_or("sin versión");
+        let line = format!("  {:width$}  {}  {}", name.as_str(), version, pack.source);
+        text.push_str(&safe(&line));
+        text.push('\n');
+    }
+    text.push_str("\nRecursos\n");
+    for resource in project.resources.keys() {
+        let (label, tone) = match situation(project, resource) {
+            Situation::Applied => ("aplicado", Color::Green),
+            Situation::Pending => ("pendiente", Color::Yellow),
+            Situation::Drift => ("editado", Color::Red),
+            Situation::Conflict => ("en conflicto", Color::Red),
+        };
+        let label = paint(&format!("{label:12}"), tone, color);
+        text.push_str(&format!("  {label}  {resource}\n"));
+    }
+    text
+}
+
 struct Line {
     path: String,
     sign: &'static str,
     color: Color,
-    resource: String,
+    note: String,
+    is_change: bool,
+}
+
+fn table(lines: &[Line], color: bool) -> String {
+    let width = lines.iter().map(|line| line.path.chars().count()).max();
+    let width = width.unwrap_or_default();
+    let lines = lines.iter().map(|line| {
+        let sign = paint(line.sign, line.color, color);
+        format!("  {sign} {:width$}  {}\n", line.path, line.note)
+    });
+    lines.collect()
 }
 
 fn lines(target: &TargetPlan) -> Vec<Line> {
-    let line = |path: String, sign, color, resource: String| Line {
-        path,
-        sign,
-        color,
-        resource,
-    };
-    let changes = target.changes.iter().flat_map(|change| {
+    let mut lines = Vec::new();
+    for change in &target.changes {
         let resource = change.resource.to_string();
-        let written = change.operations.iter().map({
-            let resource = resource.clone();
-            move |FileOp::Write { path, .. }| {
-                line(path.to_string(), "+", Color::Green, resource.clone())
+        lines.extend(change.operations.iter().map(|operation| {
+            let (sign, color) = match operation {
+                FileOp::Write { before: None, .. } => ("+", Color::Green),
+                FileOp::Write { .. } => ("~", Color::Yellow),
+                FileOp::Delete { .. } => ("-", Color::Red),
+            };
+            Line {
+                path: operation.path().to_string(),
+                sign,
+                color,
+                note: resource.clone(),
+                is_change: true,
             }
-        });
-        let adopted = change.adopted.iter().map(move |path| {
-            let note = format!("{resource}  (ya estaba)");
-            line(path.to_string(), "=", Color::Blue, note)
-        });
-        written.chain(adopted)
-    });
-    let blockers = target.blockers.iter().map(|blocker| {
-        line(
-            blocker.path.to_string(),
-            "!",
-            Color::Red,
-            blocker.resource.to_string(),
-        )
-    });
-    let mut lines: Vec<Line> = changes.chain(blockers).collect();
+        }));
+        lines.extend(change.adopted.iter().map(|path| Line {
+            path: path.to_string(),
+            sign: "=",
+            color: Color::Blue,
+            note: format!("{resource}  (ya estaba)"),
+            is_change: false,
+        }));
+    }
+    lines.extend(target.blockers.iter().map(|blocker| Line {
+        path: blocker.path.to_string(),
+        sign: "!",
+        color: Color::Red,
+        note: blocker.resource.to_string(),
+        is_change: false,
+    }));
     lines.sort_by(|a, b| a.path.cmp(&b.path));
     lines
 }

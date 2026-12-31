@@ -1,6 +1,6 @@
 //! Packs in a local folder.
 
-use std::fs::{self, File};
+use std::fs::{self, DirEntry, File};
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -32,7 +32,10 @@ pub fn read_path_pack(root: &Path, label: &str, limits: &Limits) -> Result<PackT
         findings: Findings::default(),
     };
     for entry in [MANIFEST_FILE].iter().chain(RESOURCE_FOLDERS) {
-        reader.read(entry)?;
+        if let Err(error) = reader.read(entry) {
+            reader.findings.push(error);
+            break;
+        }
     }
     let Reader {
         files, findings, ..
@@ -86,7 +89,9 @@ impl Reader<'_> {
 
     fn read_folder(&mut self, path: &str, full: &Path) -> Result<(), Diagnostic> {
         let entries = fs::read_dir(full).and_then(Iterator::collect::<io::Result<Vec<_>>>);
-        for entry in entries.map_err(|error| self.io_error(path, &error))? {
+        let mut entries = entries.map_err(|error| self.io_error(path, &error))?;
+        entries.sort_by_key(DirEntry::file_name);
+        for entry in entries {
             match entry.file_name().to_str() {
                 Some(name) => self.read(&format!("{path}/{name}"))?,
                 None => {

@@ -7,40 +7,46 @@ pub(crate) struct Embedded {
     pub(crate) command: String,
 }
 
-/// Finds every command that Claude Code would run.
+/// Finds every command that Claude Code would run. When in doubt it finds one more, never one less.
 pub(crate) fn commands(body: &str) -> Vec<Embedded> {
     let mut found = Vec::new();
-    let mut lines = (0..).zip(body.lines());
-    while let Some((line, text)) = lines.next() {
-        let is_block = text
-            .trim_start()
-            .strip_prefix("```!")
-            .is_some_and(|rest| !rest.contains('`'));
-        if is_block {
-            let block: Vec<&str> = lines
-                .by_ref()
-                .map(|(_, text)| text)
-                .take_while(|text| !text.trim_start().starts_with("```"))
-                .collect();
+    let mut position = 0;
+    let mut line = 0;
+    while let Some(offset) = body[position..].find('!') {
+        let mark = position + offset;
+        line += count_lines(&body[position..mark]);
+        let before = &body[..mark];
+        let after = &body[mark + 1..];
+        let block = before
+            .ends_with("```")
+            .then(|| after.split("```").next().unwrap_or(after));
+        let is_word = before
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric);
+        let inline = after.strip_prefix('`').filter(|_| !is_word);
+        let command = block.or_else(|| inline.map(until_backtick));
+        position = mark + 1;
+        if let Some(command) = command {
             found.push(Embedded {
                 line,
-                command: block.join("\n"),
+                command: command.trim().to_owned(),
             });
-            continue;
-        }
-        for (start, mark) in text.match_indices("!`") {
-            let starts_word = text[..start]
-                .chars()
-                .next_back()
-                .is_none_or(char::is_whitespace);
-            if starts_word {
-                let rest = &text[start + mark.len()..];
-                let command = rest.split('`').next().unwrap_or(rest).to_owned();
-                found.push(Embedded { line, command });
-            }
+            line += count_lines(command);
+            position = body.len() - after.len() + after.find(command).unwrap_or(0) + command.len();
         }
     }
     found
+}
+
+/// Text before a backtick. Without it, only the first line is a command.
+fn until_backtick(text: &str) -> &str {
+    let end = text.find('`').or_else(|| text.find('\n'));
+    &text[..end.unwrap_or(text.len())]
+}
+
+fn count_lines(text: &str) -> u32 {
+    u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -67,6 +73,9 @@ mod tests {
             [(0, "a".to_owned()), (0, "b".to_owned())]
         );
         assert_eq!(found("!`sin cierre"), one(0, "sin cierre"));
+        assert_eq!(found("!`echo hola\ntouch x`"), one(0, "echo hola\ntouch x"));
+        assert_eq!(found("\u{feff}!`a`"), one(0, "a"));
+        assert_eq!(found("(!`a`)"), one(0, "a"));
     }
 
     #[test]
@@ -76,6 +85,10 @@ mod tests {
             [(1, "git log\nls".to_owned()), (5, "a".to_owned())]
         );
         assert_eq!(found("  ```! \nls"), one(0, "ls"));
+        assert_eq!(found("```! touch x ```"), one(0, "touch x"));
+        assert_eq!(found("Pasos: ```!\nls\n```"), one(0, "ls"));
+        assert_eq!(found("- ```!\n  ls\n  ```"), one(0, "ls"));
+        assert_eq!(found("````!\nls\n````"), one(0, "ls"));
     }
 
     #[test]

@@ -57,17 +57,6 @@ impl Location {
             column: 1,
         }
     }
-
-    /// Position of a byte offset inside the text of a file.
-    pub fn at_offset(file: impl Into<String>, text: &str, offset: usize) -> Self {
-        let before = text.get(..offset).unwrap_or(text);
-        let line_start = before.rfind('\n').map_or(0, |index| index + 1);
-        Self {
-            file: file.into(),
-            line: saturating_u32(before.matches('\n').count() + 1),
-            column: saturating_u32(before[line_start..].chars().count() + 1),
-        }
-    }
 }
 
 pub(crate) fn saturating_u32(value: usize) -> u32 {
@@ -100,11 +89,6 @@ impl Diagnostic {
     /// A warning, which tells the user what to do.
     pub fn warning(code: Code, message: impl Into<String>, help: impl Into<String>) -> Self {
         Self::new(Severity::Warning, code, message, Some(help.into()))
-    }
-
-    /// A note that needs no action.
-    pub fn info(code: Code, message: impl Into<String>) -> Self {
-        Self::new(Severity::Info, code, message, None)
     }
 
     fn new(
@@ -195,6 +179,11 @@ impl Findings {
         self.0.push(diagnostic);
     }
 
+    /// Returns a value or keeps the reason why there is none.
+    pub fn keep<T>(&mut self, result: Result<T, Diagnostic>) -> Option<T> {
+        result.map_err(|error| self.push(error)).ok()
+    }
+
     /// Keeps the diagnostics of another result and returns its value, if it has one.
     pub fn absorb<T>(&mut self, result: Result<Checked<T>, Diagnostics>) -> Option<T> {
         match result {
@@ -240,20 +229,6 @@ mod tests {
     use super::*;
 
     const CODE: Code = Code::new("test.code");
-
-    #[test]
-    fn locates_offset_by_line_and_character() {
-        let text = "uno\nañó x";
-        let offset = text.find('x').unwrap();
-        assert_eq!(
-            Location::at_offset("a.md", text, offset),
-            Location {
-                file: "a.md".into(),
-                line: 2,
-                column: 5
-            }
-        );
-    }
 
     #[test]
     fn collects_every_error_in_order() {

@@ -2,10 +2,16 @@
 source: crates/hydor-cli/tests/codes.rs
 expression: "declared.join(\"\\n\")"
 ---
+cli.unknown_destination
 cli.usage
 fs.blocked_path
 fs.conflict
+fs.drift
 fs.io
+fs.kept_adopted
+fs.kept_blocked
+fs.kept_edited
+fs.locked
 lock.invalid
 lock.unsupported_version
 manifest.invalid_name
@@ -34,7 +40,12 @@ pack.symlink
 pack.unexpected_file
 pack.unknown_field
 pack.unsupported_version
+plan.changed
 source.io
+state.foreign_destination
+state.invalid
+state.unsupported_version
+target.claude.invalid_key
 target.claude.invalid_option
 target.claude.needs_trust
 target.claude.typed_field_in_extensions

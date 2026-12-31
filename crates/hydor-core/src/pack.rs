@@ -8,7 +8,9 @@ use crate::diagnostic::{
 use crate::document::{
     Codes, Entry, Fields, LocatedValue, Node, NodeValue, SourceText, check_schema_version,
 };
-use crate::id::{ContentHash, FieldHasher, Name, RelPath, RelPathError, ResourceId, ResourceKind};
+use crate::id::{
+    ContentHash, FieldHasher, Name, RelPath, RelPathError, ResourceId, ResourceKind, is_device_name,
+};
 use crate::ir::{Asset, Invocation, Meta, Skill};
 
 /// File that makes a folder a pack.
@@ -96,11 +98,24 @@ pub struct PackTree {
     files: BTreeMap<RelPath, Vec<u8>>,
 }
 
+/// What a pack says about itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackInfo {
+    /// Version, only informative.
+    pub version: Option<String>,
+    /// How it is organized: `context`, `schemas` or `harness`.
+    pub kind: Option<String>,
+    /// What it is for.
+    pub description: Option<String>,
+}
+
 /// Resources of one pack before joining them with the others.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedPack {
     /// Name of the source in the manifest.
     pub name: Name,
+    /// What the pack says about itself.
+    pub info: PackInfo,
     /// Skills, sorted by name.
     pub skills: Vec<Skill>,
 }
@@ -199,6 +214,11 @@ fn normalize(path: &RelPath, bytes: Vec<u8>) -> Vec<u8> {
     text.replace("\r\n", "\n").into_bytes()
 }
 
+/// Whether a path has a name that a pack can never provide, such as `CLAUDE.md`.
+pub fn is_reserved(path: &str) -> bool {
+    RelPath::parse(path).is_ok_and(|path| reserved_component(&path).is_some())
+}
+
 fn reserved_component(path: &RelPath) -> Option<&str> {
     let is_inside = |component: &&str| component.eq_ignore_ascii_case(".claude");
     let is_file = |component: &&str| {
@@ -224,7 +244,8 @@ fn reserved_name(label: &str, path: &str, name: &str) -> Diagnostic {
 pub fn path_error(label: &str, path: &str, error: RelPathError) -> Diagnostic {
     let reason = match error {
         RelPathError::DeviceName => {
-            let name = path.rsplit('/').next().unwrap_or(path);
+            let name = path.split('/').find(|component| is_device_name(component));
+            let name = name.unwrap_or(path);
             return reserved_name(label, path, name);
         }
         RelPathError::EmptyComponent => "tiene un componente vacío".to_owned(),
@@ -249,15 +270,17 @@ pub fn path_error(label: &str, path: &str, error: RelPathError) -> Diagnostic {
 /// Returns every problem found in every resource.
 pub fn parse_pack(name: &Name, tree: &PackTree) -> Result<Checked<ParsedPack>, Diagnostics> {
     let mut findings = Findings::default();
-    if let Err(error) = check_manifest(tree, &mut findings) {
+    let info = read_info(tree, &mut findings).unwrap_or_else(|error| {
         findings.push(error);
-    }
+        PackInfo::default()
+    });
     let skills = skill_folders(tree, &mut findings)
         .into_iter()
         .filter_map(|(folder, files)| read_skill(name, tree, folder, &files, &mut findings))
         .collect();
     findings.into_result(Some(ParsedPack {
         name: name.clone(),
+        info,
         skills,
     }))
 }
@@ -275,7 +298,8 @@ const FRONTMATTER_CODES: Codes = Codes {
     ..MANIFEST_CODES
 };
 
-fn check_manifest(tree: &PackTree, findings: &mut Findings) -> Result<(), Diagnostic> {
+fn read_info(tree: &PackTree, findings: &mut Findings) -> Result<PackInfo, Diagnostic> {
+    let mut info = PackInfo::default();
     let codes = &MANIFEST_CODES;
     let found = tree
         .files
@@ -292,12 +316,12 @@ fn check_manifest(tree: &PackTree, findings: &mut Findings) -> Result<(), Diagno
     let root = Node::from_toml(&tree.text(MANIFEST_FILE, bytes)?, codes)?;
     check_schema_version(&root, "el pack", codes)?;
     let NodeValue::Table(entries) = &root.value else {
-        return Ok(());
+        return Ok(info);
     };
     let known = ["schema_version", "pack"];
     let fields = Fields::new(entries, root.location.clone(), &known, codes, findings);
     let Some(pack) = fields.required("pack", findings) else {
-        return Ok(());
+        return Ok(info);
     };
     let known = ["name", "version", "kind", "description"];
     let location = pack.key_location.clone();
@@ -315,8 +339,15 @@ fn check_manifest(tree: &PackTree, findings: &mut Findings) -> Result<(), Diagno
                 .at(entry.node.location.clone()),
             );
         }
+        let field = match entry.key.as_str() {
+            "version" => &mut info.version,
+            "kind" => &mut info.kind,
+            "description" => &mut info.description,
+            _ => continue,
+        };
+        *field = Some(text.to_owned());
     }
-    Ok(())
+    Ok(info)
 }
 
 type Files<'a> = Vec<(RelPath, &'a Vec<u8>)>;
@@ -456,25 +487,25 @@ fn skill_from_text(
     let start = Location::start(&source.file);
     let fields = Fields::new(entries, start, &known, codes, findings);
     if let Some(entry) = fields.get("name") {
-        check_name(entry, id, codes)?;
+        findings.keep(check_name(entry, id, codes));
     }
-    let description = match fields.required("description", findings) {
-        Some(entry) => read_description(entry, &fields, codes)?,
-        None => String::new(),
-    };
-    let invocation = fields.get("invocation");
-    let invocation = invocation.map_or(Ok(DEFAULT_INVOCATION), |entry| {
-        read_invocation(entry, codes, findings)
-    })?;
+    let description = fields.required("description", findings);
+    let description = description.and_then(|entry| {
+        let read = read_description(entry, &fields, codes);
+        findings.keep(read)
+    });
+    let invocation = fields.get("invocation").and_then(|entry| {
+        let read = read_invocation(entry, codes, findings);
+        findings.keep(read)
+    });
     let extensions = fields.get("extensions");
-    let extensions =
-        extensions.map_or(Ok(BTreeMap::new()), |entry| read_extensions(entry, codes))?;
+    let extensions = extensions.and_then(|entry| findings.keep(read_extensions(entry, codes)));
     Ok(Skill {
         meta: Meta {
             id: id.clone(),
-            description: Some(description),
+            description,
             file: source.file.clone(),
-            extensions,
+            extensions: extensions.unwrap_or_default(),
         },
         body: markdown.body,
         body_location: Location {
@@ -489,7 +520,7 @@ fn skill_from_text(
                 bytes: (*bytes).clone(),
             })
             .collect(),
-        invocation,
+        invocation: invocation.unwrap_or(DEFAULT_INVOCATION),
     })
 }
 
@@ -757,6 +788,23 @@ mod tests {
     }
 
     #[test]
+    fn collects_every_error_of_a_skill() {
+        let text = "---\nname: otro\nmal: 1\ninvocation: 3\nextensions: 4\n---\n";
+        let found = errors(parse_skill(text));
+        let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+        assert_eq!(
+            codes,
+            [
+                "pack.missing_field",
+                "pack.name_mismatch",
+                "pack.unknown_field",
+                "pack.invalid_value",
+                "pack.invalid_value"
+            ]
+        );
+    }
+
+    #[test]
     fn collects_errors_from_every_skill() {
         let result = parse(&[
             ("hydor-pack.toml", PACK.as_bytes()),
@@ -843,5 +891,7 @@ mod tests {
         assert_eq!(code(RelPathError::ForbiddenCharacter(':')), INVALID_PATH);
         let found = path_error("p", "skills/NUL", RelPathError::DeviceName);
         assert_eq!(found.location.unwrap().file, "p/skills/NUL");
+        let found = path_error("p", "skills/aux/guia.md", RelPathError::DeviceName);
+        assert!(found.message.contains("`aux`"), "{}", found.message);
     }
 }

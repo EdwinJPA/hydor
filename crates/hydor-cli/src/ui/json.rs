@@ -3,11 +3,15 @@
 use std::io;
 
 use hydor_core::diagnostic::{Diagnostic, Severity};
-use hydor_core::reconcile::{Action, Blocker, Change, FileOp, TargetPlan};
+use hydor_core::reconcile::{Action, Blocker, Change, FileOp, KeptReason, Plan, TargetPlan};
 use serde::Serialize;
 
 use crate::app::Outcome;
-use crate::app::plan::Report;
+use crate::app::plan::{self, Replaced};
+use crate::app::project::Project;
+use crate::app::status::{Situation, situation};
+use crate::app::sync::Report;
+use crate::ui::diff::as_text;
 
 #[derive(Serialize)]
 struct Envelope<'a, T> {
@@ -37,8 +41,9 @@ struct LocationView<'a> {
 }
 
 #[derive(Serialize)]
-struct PlanView {
+pub(crate) struct PlanView {
     plan_hash: String,
+    lock_changed: bool,
     summary: Summary,
     targets: Vec<TargetView>,
 }
@@ -77,6 +82,28 @@ struct ChangeView {
 struct OperationView {
     op: &'static str,
     path: String,
+    pointer: Option<String>,
+    #[serde(flatten)]
+    diff: Option<DiffView>,
+}
+
+#[derive(Serialize)]
+struct DiffView {
+    before: Option<String>,
+    after: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct CleanView {
+    removed: Vec<OperationView>,
+    kept: Vec<KeptView>,
+}
+
+#[derive(Serialize)]
+struct KeptView {
+    path: String,
+    pointer: Option<String>,
+    reason: &'static str,
 }
 
 #[derive(Serialize)]
@@ -87,14 +114,55 @@ struct BlockerView {
     pointer: Option<String>,
 }
 
-/// Result of `hydor plan`, or of a command line with a mistake.
-pub(crate) fn plan(command: Option<&str>, outcome: &Outcome<Report>) -> io::Result<String> {
+#[derive(Serialize)]
+pub(crate) struct SyncView {
+    #[serde(flatten)]
+    plan: PlanView,
+    applied: bool,
+    failed_at: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct StatusView {
+    profile: Option<String>,
+    packs: Vec<PackView>,
+    resources: Vec<ResourceView>,
+}
+
+#[derive(Serialize)]
+struct PackView {
+    name: String,
+    source: String,
+    version: Option<String>,
+    kind: Option<String>,
+    description: Option<String>,
+    commit: Option<String>,
+    update_available: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ResourceView {
+    id: String,
+    kind: &'static str,
+    name: String,
+    pack: String,
+    description: Option<String>,
+    included: bool,
+    status: &'static str,
+}
+
+/// Document with the result of a command.
+pub(crate) fn envelope<T, V: Serialize>(
+    command: Option<&str>,
+    outcome: &Outcome<T>,
+    data: Option<V>,
+) -> io::Result<String> {
     let envelope = Envelope {
         schema_version: 1,
         hydor_version: env!("CARGO_PKG_VERSION"),
         command,
         ok: outcome.exit.is_ok(),
-        data: outcome.data.as_ref().map(plan_view),
+        data,
         diagnostics: outcome.diagnostics.iter().map(diagnostic_view).collect(),
     };
     let mut text = serde_json::to_string_pretty(&envelope)?;
@@ -121,56 +189,107 @@ fn diagnostic_view(found: &Diagnostic) -> DiagnosticView<'_> {
     }
 }
 
-fn plan_view(report: &Report) -> PlanView {
+/// Result of `hydor plan`.
+pub(crate) fn plan(report: &plan::Report) -> PlanView {
+    plan_view(&report.project, report.replaced.as_ref())
+}
+
+fn plan_view(project: &Project, replaced: Option<&Replaced>) -> PlanView {
     let mut summary = Summary::default();
-    for plan in &report.plan.targets {
+    for plan in &project.plan.targets {
         summary.blocked += plan.blockers.len();
         for change in &plan.changes {
             match change.action {
                 Action::Create => summary.create += 1,
                 Action::Update => summary.update += 1,
+                Action::Delete => summary.delete += 1,
                 Action::Adopt => summary.adopt += 1,
             }
         }
     }
-    let targets = report.plan.targets.iter();
+    let targets = project.plan.targets.iter();
     PlanView {
-        plan_hash: report.plan.hash().to_string(),
+        plan_hash: project.plan.hash().to_string(),
+        lock_changed: project.lock_changed,
         summary,
-        targets: targets.map(|plan| target_view(plan, report)).collect(),
+        targets: targets
+            .map(|plan| target_view(plan, project, replaced))
+            .collect(),
     }
 }
 
-fn target_view(plan: &TargetPlan, report: &Report) -> TargetView {
+fn target_view(plan: &TargetPlan, project: &Project, replaced: Option<&Replaced>) -> TargetView {
     let changes = plan.changes.iter();
     TargetView {
         target: plan.target.as_str(),
         mode: plan.mode.clone(),
-        changes: changes.map(|change| change_view(change, report)).collect(),
+        changes: changes
+            .map(|change| change_view(change, project, replaced))
+            .collect(),
         blockers: plan.blockers.iter().map(blocker_view).collect(),
     }
 }
 
-fn change_view(change: &Change, report: &Report) -> ChangeView {
+fn change_view(change: &Change, project: &Project, replaced: Option<&Replaced>) -> ChangeView {
     let operations = change.operations.iter();
     ChangeView {
         action: match change.action {
             Action::Create => "create",
             Action::Update => "update",
+            Action::Delete => "delete",
             Action::Adopt => "adopt",
         },
         resource: change.resource.to_string(),
         resource_kind: change.resource.kind.as_str(),
         resource_name: change.resource.name.to_string(),
         pack: change.resource.pack.to_string(),
-        description: report.descriptions.get(&change.resource).cloned(),
+        description: project.resources.get(&change.resource).cloned().flatten(),
         trust: None,
         operations: operations
-            .map(|FileOp::Write { path, .. }| OperationView {
-                op: "write",
-                path: path.to_string(),
-            })
+            .map(|operation| operation_view(operation, replaced))
             .collect(),
+    }
+}
+
+fn operation_view(operation: &FileOp, replaced: Option<&Replaced>) -> OperationView {
+    let text = |bytes: &Vec<u8>| as_text(bytes).map(str::to_owned);
+    let diff = replaced.map(|replaced| DiffView {
+        before: replaced.get(operation.path()).and_then(text),
+        after: match operation {
+            FileOp::Write { bytes, .. } => text(bytes),
+            FileOp::Delete { .. } => None,
+        },
+    });
+    OperationView {
+        op: match operation {
+            FileOp::Write { .. } => "write",
+            FileOp::Delete { .. } => "delete",
+        },
+        path: operation.path().to_string(),
+        pointer: None,
+        diff,
+    }
+}
+
+/// Result of `hydor clean`.
+pub(crate) fn clean(plan: &Plan) -> CleanView {
+    let changes = plan.targets.iter().flat_map(|plan| &plan.changes);
+    let operations = changes.flat_map(|change| &change.operations);
+    let kept = plan.targets.iter().flat_map(|plan| &plan.kept);
+    let kept = kept.map(|kept| KeptView {
+        path: kept.path.to_string(),
+        pointer: None,
+        reason: match kept.reason {
+            KeptReason::Edited => "edited",
+            KeptReason::Adopted => "adopted",
+            KeptReason::Blocked => "blocked",
+        },
+    });
+    CleanView {
+        removed: operations
+            .map(|operation| operation_view(operation, None))
+            .collect(),
+        kept: kept.collect(),
     }
 }
 
@@ -180,5 +299,47 @@ fn blocker_view(blocker: &Blocker) -> BlockerView {
         resource: blocker.resource.to_string(),
         path: blocker.path.to_string(),
         pointer: None,
+    }
+}
+
+/// Result of `hydor sync`.
+pub(crate) fn sync(report: &Report) -> SyncView {
+    SyncView {
+        plan: plan_view(&report.project, None),
+        applied: report.applied,
+        failed_at: report.failed_at,
+    }
+}
+
+/// Result of `hydor status`.
+pub(crate) fn status(project: &Project) -> StatusView {
+    let packs = project.packs.iter().map(|(name, pack)| PackView {
+        name: name.to_string(),
+        source: pack.source.clone(),
+        version: pack.info.version.clone(),
+        kind: pack.info.kind.clone(),
+        description: pack.info.description.clone(),
+        commit: None,
+        update_available: None,
+    });
+    let resources = project.resources.iter();
+    let resources = resources.map(|(id, description)| ResourceView {
+        id: id.to_string(),
+        kind: id.kind.as_str(),
+        name: id.name.to_string(),
+        pack: id.pack.to_string(),
+        description: description.clone(),
+        included: true,
+        status: match situation(project, id) {
+            Situation::Applied => "applied",
+            Situation::Pending => "pending",
+            Situation::Drift => "drift",
+            Situation::Conflict => "conflict",
+        },
+    });
+    StatusView {
+        profile: None,
+        packs: packs.collect(),
+        resources: resources.collect(),
     }
 }

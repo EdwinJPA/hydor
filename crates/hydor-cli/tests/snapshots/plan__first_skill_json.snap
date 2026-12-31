@@ -8,7 +8,8 @@ expression: "json.stdout.replace(&version, \"\\\"[version]\\\"\")"
   "command": "plan",
   "ok": true,
   "data": {
-    "plan_hash": "sha256:8d8b43c095760198e5033bbf85964f6ea08f0865cb30c0a1a1befd66b2f9de19",
+    "plan_hash": "sha256:853452ae4f1aa55b336b0bb3cce2217081da121e6a35fc74fde8a6422c572879",
+    "lock_changed": true,
     "summary": {
       "create": 1,
       "update": 0,
@@ -33,11 +34,13 @@ expression: "json.stdout.replace(&version, \"\\\"[version]\\\"\")"
             "operations": [
               {
                 "op": "write",
-                "path": ".claude/skills/review/SKILL.md"
+                "path": ".claude/skills/review/SKILL.md",
+                "pointer": null
               },
               {
                 "op": "write",
-                "path": ".claude/skills/review/docs/lista.md"
+                "path": ".claude/skills/review/docs/lista.md",
+                "pointer": null
               }
             ]
           }

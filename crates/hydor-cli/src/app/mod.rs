@@ -1,10 +1,15 @@
 //! Use cases: one per command. They neither print nor ask.
 
+pub(crate) mod clean;
 pub(crate) mod plan;
+pub(crate) mod project;
+pub(crate) mod status;
+pub(crate) mod sync;
 
 use std::collections::BTreeMap;
 
-use hydor_core::diagnostic::{Diagnostic, Diagnostics};
+use hydor_core::diagnostic::{Code, Diagnostic, Diagnostics};
+use hydor_core::reconcile::PLAN_CHANGED;
 
 /// Result of a command.
 #[derive(Debug)]
@@ -38,12 +43,31 @@ impl Exit {
         }
     }
 
+    /// Exit of an operation that failed, or whose destination changed after planning.
+    pub(crate) fn of_failure(code: Code) -> Self {
+        if code == PLAN_CHANGED {
+            Self::Blocked
+        } else {
+            Self::Failure
+        }
+    }
+
     pub(crate) fn is_ok(self) -> bool {
         matches!(self, Self::Success | Self::Changes)
     }
 }
 
 impl<T> Outcome<T> {
+    /// A command that produced its result.
+    pub(crate) fn finished(data: T, diagnostics: Vec<Diagnostic>, exit: Exit) -> Self {
+        Self {
+            data: Some(data),
+            diagnostics,
+            sources: BTreeMap::new(),
+            exit,
+        }
+    }
+
     /// A command that stopped before producing anything.
     pub(crate) fn failed(diagnostics: Diagnostics) -> Self {
         Self {

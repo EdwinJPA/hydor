@@ -11,4 +11,5 @@ pub mod manifest;
 pub mod pack;
 pub mod reconcile;
 pub mod select;
+pub mod state;
 pub mod target;

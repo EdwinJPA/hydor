@@ -18,6 +18,9 @@ pub trait Target {
     /// Identifier used in `hydor.toml`.
     fn id(&self) -> TargetId;
 
+    /// Whether this target could generate that file. A state that registers any other is rejected.
+    fn may_own(&self, path: &RelPath) -> bool;
+
     /// Translates the model into what must exist on disk.
     ///
     /// # Errors
@@ -47,6 +50,8 @@ pub struct Artifact {
     pub visibility: Visibility,
     /// Where it goes.
     pub path: RelPath,
+    /// File of the pack that it comes from.
+    pub source: Location,
     /// Whole content of the file.
     pub bytes: Vec<u8>,
     /// Whether it can be executed.
@@ -97,17 +102,23 @@ impl DesiredState {
     ) -> Result<Self, Diagnostics> {
         artifacts.sort_by(|a, b| a.path.cmp(&b.path));
         let mut findings = Findings::default();
-        let mut seen: BTreeMap<String, &Artifact> = BTreeMap::new();
+        let mut files: BTreeMap<String, &Artifact> = BTreeMap::new();
+        let mut folders: BTreeMap<String, (RelPath, &Artifact)> = BTreeMap::new();
         for artifact in &artifacts {
-            if let Some(other) = seen.insert(artifact.path.case_key(), artifact) {
+            for folder in artifact.path.parents() {
+                let key = folder.case_key();
+                let (same, other) = folders.entry(key).or_insert((folder.clone(), artifact));
+                if *same != folder {
+                    findings.push(collision(other, artifact));
+                }
+            }
+            if let Some(other) = files.insert(artifact.path.case_key(), artifact) {
                 findings.push(collision(other, artifact));
             }
         }
-        for artifact in &artifacts {
-            let key = artifact.path.case_key();
-            let folders = key.match_indices('/').map(|(end, _)| &key[..end]);
-            for other in folders.filter_map(|folder| seen.get(folder)) {
-                findings.push(collision(other, artifact));
+        for (key, file) in &files {
+            if let Some((_, other)) = folders.get(key) {
+                findings.push(collision(file, other));
             }
         }
         findings.into_result(Some(()))?;
@@ -135,15 +146,24 @@ impl DesiredState {
 }
 
 fn collision(first: &Artifact, second: &Artifact) -> Diagnostic {
+    let message = if first.resource == second.resource {
+        format!(
+            "`{}` genera `{}` y `{}`, que no pueden convivir",
+            first.resource, first.path, second.path
+        )
+    } else {
+        format!(
+            "`{}` y `{}` no pueden convivir: generan `{}` y `{}`",
+            first.resource, second.resource, first.path, second.path
+        )
+    };
     Diagnostic::error(
         DESTINATION_COLLISION,
-        format!(
-            "`{}` y `{}` no pueden convivir: son `{}` y `{}`",
-            first.resource, second.resource, first.path, second.path
-        ),
+        message,
         "cambia el nombre de uno de los dos en su pack",
     )
     .with_resource(second.resource.clone())
+    .at(second.source.clone())
 }
 
 #[cfg(test)]
@@ -160,6 +180,7 @@ mod tests {
             },
             visibility: Visibility::Private,
             path: RelPath::parse(path).unwrap(),
+            source: Location::start(path),
             bytes: Vec::new(),
             executable: false,
         }
@@ -192,5 +213,11 @@ mod tests {
     fn rejects_file_that_is_also_a_folder() {
         assert!(state(&[("a", "x/Docs"), ("a", "x/docs/a.md")]).is_err());
         assert!(state(&[("a", "x/docs"), ("a", "x/docs-b"), ("a", "x/docs.md")]).is_ok());
+    }
+
+    #[test]
+    fn rejects_folders_that_differ_in_case() {
+        assert!(state(&[("a", "x/Docs/a"), ("a", "x/docs/b")]).is_err());
+        assert!(state(&[("a", "x/Docs/a"), ("a", "x/Docs/b")]).is_ok());
     }
 }

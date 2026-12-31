@@ -69,8 +69,23 @@ impl Sandbox {
         fs::write(path, text).unwrap();
     }
 
+    /// Text of a file of the project.
+    pub fn text(&self, path: &str) -> String {
+        fs::read_to_string(self.path("project").join(path)).unwrap()
+    }
+
     pub fn run(&self, args: &[&str]) -> Run {
         run_in(&self.path("project"), args)
+    }
+
+    /// Every file and folder of the project with its content.
+    pub fn contents(&self) -> BTreeMap<String, Option<Vec<u8>>> {
+        let root = self.path("project");
+        let tree = self.tree().into_iter().map(|(path, (bytes, _))| {
+            let path = path.strip_prefix(&root).unwrap().to_str().unwrap();
+            (path.replace('\\', "/"), bytes)
+        });
+        tree.collect()
     }
 
     /// Every file and folder of the project, with its content and modification time.

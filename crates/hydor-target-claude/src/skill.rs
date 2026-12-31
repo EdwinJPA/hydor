@@ -1,19 +1,15 @@
 //! Skills: `.claude/skills/<name>/`.
 
-use hydor_core::diagnostic::{Diagnostic, Findings, Location};
+use hydor_core::diagnostic::{Findings, Location};
 use hydor_core::id::RelPath;
 use hydor_core::ir::Skill;
-use hydor_core::pack::path_error;
 use hydor_core::target::{Artifact, Grant, GrantKind, Visibility};
 use serde_json::Value;
 
 use crate::{embedded, extensions, frontmatter};
 
 /// Files of a skill and what it grants.
-pub(crate) fn render(
-    skill: &Skill,
-    findings: &mut Findings,
-) -> Result<(Vec<Artifact>, Vec<Grant>), Diagnostic> {
+pub(crate) fn render(skill: &Skill, findings: &mut Findings) -> (Vec<Artifact>, Vec<Grant>) {
     let meta = &skill.meta;
     let (extensions, mut grants) = extensions::read(meta, &extensions::SKILL, findings);
     let mut fields = vec![("name", Value::from(meta.id.name.as_str()))];
@@ -41,22 +37,24 @@ pub(crate) fn render(
             }),
     );
 
-    let artifact = |path: &str, bytes| {
-        let path = format!(".claude/skills/{}/{path}", meta.id.name);
-        let path = RelPath::parse(&path).map_err(|error| path_error(&meta.file, &path, error))?;
-        Ok(Artifact {
-            resource: meta.id.clone(),
-            visibility: Visibility::Private,
-            path,
-            bytes,
-            executable: false,
-        })
+    let folder = RelPath::fixed(".claude/skills").join(&meta.id.name.to_path());
+    let artifact = |path: &RelPath, file: String, bytes| Artifact {
+        resource: meta.id.clone(),
+        visibility: Visibility::Private,
+        path: folder.join(path),
+        source: Location::start(file),
+        bytes,
+        executable: false,
     };
-    let main = artifact("SKILL.md", frontmatter::markdown(&fields, &skill.body));
-    let assets = skill.assets.iter();
-    let assets = assets.map(|asset| artifact(asset.path.as_str(), asset.bytes.clone()));
-    let artifacts = std::iter::once(main).chain(assets);
-    Ok((artifacts.collect::<Result<_, Diagnostic>>()?, grants))
+    let main = RelPath::fixed("SKILL.md");
+    let text = frontmatter::markdown(&fields, &skill.body);
+    let mut artifacts = vec![artifact(&main, meta.file.clone(), text)];
+    let pack_folder = meta.file.strip_suffix(main.as_str()).unwrap_or_default();
+    artifacts.extend(skill.assets.iter().map(|asset| {
+        let file = format!("{pack_folder}{}", asset.path);
+        artifact(&asset.path, file, asset.bytes.clone())
+    }));
+    (artifacts, grants)
 }
 
 #[cfg(test)]
@@ -83,7 +81,7 @@ mod tests {
 
     fn rendered(skill: &Skill) -> (Vec<(String, String)>, Vec<Grant>) {
         let mut findings = Findings::default();
-        let (files, grants) = render(skill, &mut findings).unwrap();
+        let (files, grants) = render(skill, &mut findings);
         assert!(findings.into_result(Some(())).is_ok());
         let files = files
             .into_iter()

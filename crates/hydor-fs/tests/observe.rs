@@ -1,6 +1,7 @@
 //! Looking at the destinations of a project.
 #![allow(clippy::unwrap_used, reason = "test helpers may panic")]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -51,11 +52,19 @@ fn sees_blocked_destinations() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("x"), "x").unwrap();
-    fs::create_dir(root.path().join("folder")).unwrap();
+    fs::create_dir_all(root.path().join("folder/b")).unwrap();
+    fs::write(root.path().join("folder/a"), "x").unwrap();
+    fs::write(root.path().join("folder/b/c"), "x").unwrap();
     fs::write(root.path().join("file"), "x").unwrap();
     link_folder(outside.path(), &root.path().join("link"));
     for (destination, reason) in [
-        ("folder", BlockReason::IsFolder),
+        (
+            "folder",
+            BlockReason::IsFolder {
+                files: BTreeSet::from([path("folder/a"), path("folder/b/c")]),
+                folders: BTreeSet::from([path("folder"), path("folder/b")]),
+            },
+        ),
         ("file/x", BlockReason::ParentIsFile(path("file"))),
         ("link/x", BlockReason::Symlink(path("link"))),
         ("link/none/y", BlockReason::Symlink(path("link"))),
@@ -68,13 +77,20 @@ fn sees_blocked_destinations() {
 #[test]
 fn sees_names_that_only_differ_in_case() {
     let root = tempfile::tempdir().unwrap();
-    fs::create_dir(root.path().join("a")).unwrap();
-    fs::write(root.path().join("a/Guide.md"), "x").unwrap();
-    let is_sensitive = !root.path().join("a/guide.md").exists();
-    let expected = if is_sensitive {
-        Observation::Absent
-    } else {
-        Observation::CaseAlias(path("a/Guide.md"))
-    };
-    assert_eq!(look(root.path(), "a/guide.md"), expected);
+    fs::create_dir_all(root.path().join("a/Docs")).unwrap();
+    fs::write(root.path().join("a/Docs/Guide.md"), "x").unwrap();
+    let is_sensitive = !root.path().join("a/docs").exists();
+    for (wanted, real) in [
+        ("a/Docs/guide.md", "a/Docs/Guide.md"),
+        ("a/docs/Guide.md", "a/Docs/Guide.md"),
+        ("a/docs/new.md", "a/Docs"),
+        ("a/docs", "a/Docs"),
+    ] {
+        let expected = if is_sensitive {
+            Observation::Absent
+        } else {
+            Observation::CaseAlias(path(real))
+        };
+        assert_eq!(look(root.path(), wanted), expected, "{wanted}");
+    }
 }

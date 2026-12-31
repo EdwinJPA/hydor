@@ -6,7 +6,7 @@ use hydor_core::ir::Meta;
 use hydor_core::target::{Grant, GrantKind};
 use serde_json::Value;
 
-use crate::{TYPED_FIELD, UNKNOWN_EXTENSION};
+use crate::{INVALID_KEY, TYPED_FIELD, UNKNOWN_EXTENSION};
 
 /// Fields that a kind of resource accepts in `extensions.claude`.
 pub(crate) struct Rules {
@@ -55,6 +55,10 @@ pub(crate) fn read(
             findings.push(typed_field(meta, key, located));
             continue;
         }
+        if !is_field_name(key) {
+            findings.push(invalid_key(meta, key, located));
+            continue;
+        }
         let mut grant = |kind, detail| {
             grants.push(Grant {
                 kind,
@@ -78,6 +82,22 @@ pub(crate) fn read(
         fields.push((key.clone(), located.value.clone()));
     }
     (fields, grants)
+}
+
+/// Whether a key can be written in a frontmatter without changing its structure.
+fn is_field_name(key: &str) -> bool {
+    let is_part = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    !key.is_empty() && key.bytes().all(is_part) && !key.contains("--")
+}
+
+fn invalid_key(meta: &Meta, key: &str, located: &LocatedValue) -> Diagnostic {
+    Diagnostic::error(
+        INVALID_KEY,
+        format!("`{key}` no puede ser un campo de Claude Code"),
+        "usa solo letras, números, guiones y guiones bajos",
+    )
+    .with_resource(meta.id.clone())
+    .at(located.key_location.clone())
 }
 
 fn typed_field(meta: &Meta, key: &str, located: &LocatedValue) -> Diagnostic {
@@ -106,20 +126,26 @@ fn tools_that_widen(value: &Value) -> Vec<String> {
         Value::String(text) => split_tools(text),
         Value::Array(items) => items
             .iter()
-            .map(|item| {
-                item.as_str()
-                    .map_or_else(|| item.to_string(), str::to_owned)
+            .flat_map(|item| match item {
+                Value::String(text) => split_tools(text),
+                other => vec![other.to_string()],
             })
             .collect(),
         other => vec![other.to_string()],
     };
-    tools
-        .into_iter()
-        .filter(|tool| {
-            let name = tool.split('(').next().unwrap_or(tool).trim();
-            !["Read", "Grep", "Glob"].contains(&name)
+    tools.into_iter().filter(|tool| !only_reads(tool)).collect()
+}
+
+/// Whether it is exactly a tool that reads, with at most one group of parentheses at the end.
+fn only_reads(tool: &str) -> bool {
+    ["Read", "Grep", "Glob"].iter().any(|name| {
+        tool.strip_prefix(name).is_some_and(|rest| {
+            let inside = rest
+                .strip_prefix('(')
+                .and_then(|rest| rest.strip_suffix(')'));
+            rest.is_empty() || inside.is_some_and(|inside| !inside.contains(['(', ')']))
         })
-        .collect()
+    })
 }
 
 /// Splits by commas and spaces outside parentheses.
@@ -234,7 +260,15 @@ mod tests {
                 ]
             );
         }
-        for unreadable in [json!(3), json!(["Read", 3]), json!("Read, Bash(a, b")] {
+        for unreadable in [
+            json!(3),
+            json!(["Read", 3]),
+            json!("Read, Bash(a, b"),
+            json!(["Read(a) Bash(rm *)"]),
+            json!("Read((a) Bash(rm *)"),
+            json!("Read(a)Bash(rm *)"),
+            json!("Read)Write"),
+        ] {
             assert_ne!(run(&[("allowed-tools", unreadable)]).1, []);
         }
     }
@@ -250,6 +284,15 @@ mod tests {
         assert_eq!(found[0].code, crate::UNKNOWN_EXTENSION);
         assert_eq!(found[0].severity, Severity::Warning);
         assert_eq!(found[0].location.as_ref().unwrap().line, 1);
+    }
+
+    #[test]
+    fn rejects_keys_that_could_inject_fields() {
+        for key in ["a\nhooks", "a: 1", "a---b", "", "é", "a b"] {
+            let (written, _, found) = run(&[(key, json!(1))]);
+            assert!(written.is_empty(), "{key}");
+            assert_eq!(found[0].code, crate::INVALID_KEY, "{key}");
+        }
     }
 
     #[test]

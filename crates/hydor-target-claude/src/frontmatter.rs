@@ -19,16 +19,21 @@ pub(crate) fn markdown(fields: &[(&str, Value)], body: &str) -> Vec<u8> {
     text.into_bytes()
 }
 
-/// Escapes what JSON allows as is and YAML does not. It only appears inside strings.
+/// Escapes what JSON allows as is and YAML does not, and every second dash in a row, so that no
+/// value looks like the end of the frontmatter. All of it only appears inside strings.
 fn push_escaped(text: &mut String, json: &str) {
+    let mut after_dash = false;
     for character in json.chars() {
-        if matches!(
+        let is_special = matches!(
             character,
             '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
-        ) {
+        );
+        if is_special || (after_dash && character == '-') {
             text.push_str(&format!("\\u{:04x}", u32::from(character)));
+            after_dash = false;
         } else {
             text.push(character);
+            after_dash = character == '-';
         }
     }
 }
@@ -46,6 +51,14 @@ mod tests {
             String::from_utf8(markdown(&fields, "cuerpo\n")).unwrap(),
             "---\nname: \"a\"\nhooks: {\"b\":[1,true]}\n---\ncuerpo\n"
         );
+    }
+
+    #[test]
+    fn a_value_never_closes_the_frontmatter() {
+        for text in ["a --- b", "----", "-- -", "\n---\n"] {
+            let written = String::from_utf8(markdown(&[("d", json!(text))], "")).unwrap();
+            assert_eq!(written.matches("---").count(), 2, "{written}");
+        }
     }
 
     proptest! {

@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hydor_core::diagnostic::{Checked, Code, Diagnostic, Diagnostics};
+use hydor_core::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Location};
 use hydor_core::document::SourceText;
 use hydor_core::id::{Name, RelPath, TargetId};
 use hydor_core::ir::Ir;
 use hydor_core::manifest::{TargetOptions, parse_manifest};
 use hydor_core::pack::{PackTree, parse_pack};
-use hydor_core::reconcile::{Action, Observed, reconcile};
+use hydor_core::reconcile::{Action, Current, Force, Mode, Observed, reconcile};
 use hydor_core::select::assemble;
 use hydor_core::target::{Artifact, DesiredState, Target, Visibility};
 
@@ -21,6 +21,10 @@ struct Notes;
 impl Target for Notes {
     fn id(&self) -> TargetId {
         ID
+    }
+
+    fn may_own(&self, path: &RelPath) -> bool {
+        path.as_str().ends_with(".txt")
     }
 
     fn render(
@@ -35,6 +39,7 @@ impl Target for Notes {
         let artifacts = ir.skills.iter().map(|skill| Artifact {
             resource: skill.meta.id.clone(),
             visibility: Visibility::Shared,
+            source: Location::start(&skill.meta.file),
             path: RelPath::parse(&format!("{folder}/{}.txt", skill.meta.id.name)).unwrap(),
             bytes: skill.body.clone().into_bytes(),
             executable: false,
@@ -73,7 +78,18 @@ fn second_target_needs_no_core_change() {
     let ir = assemble(vec![pack]);
 
     let desired = Notes.render(&ir, &manifest.options[&ID]).unwrap().value;
-    let plan = reconcile(ID, &desired, &Observed::default());
+    let plan = reconcile(
+        ID,
+        &desired,
+        Current {
+            records: &BTreeMap::new(),
+            folders: &BTreeSet::new(),
+            temps: &[],
+            observed: &Observed::default(),
+            mode: Mode::Sync,
+            force: &Force::default(),
+        },
+    );
     assert_eq!(
         (plan.mode.as_str(), plan.changes[0].action),
         ("flat", Action::Create)

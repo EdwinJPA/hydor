@@ -8,9 +8,10 @@ mod skill;
 use std::collections::BTreeMap;
 
 use hydor_core::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings};
-use hydor_core::id::TargetId;
+use hydor_core::id::{Name, RelPath, TargetId};
 use hydor_core::ir::Ir;
 use hydor_core::manifest::TargetOptions;
+use hydor_core::pack::is_reserved;
 use hydor_core::target::{DesiredState, Target};
 
 /// `[targets.claude]` has an option that does not exist.
@@ -19,6 +20,8 @@ pub const UNKNOWN_OPTION: Code = Code::new("target.claude.unknown_option");
 pub const INVALID_OPTION: Code = Code::new("target.claude.invalid_option");
 /// `extensions.claude` repeats a field that packs already have.
 pub const TYPED_FIELD: Code = Code::new("target.claude.typed_field_in_extensions");
+/// A key of `extensions.claude` cannot be the name of a field.
+pub const INVALID_KEY: Code = Code::new("target.claude.invalid_key");
 /// Hydor does not know a field of `extensions.claude`.
 pub const UNKNOWN_EXTENSION: Code = Code::new("target.claude.unknown_extension_field");
 
@@ -27,6 +30,7 @@ pub const CODES: &[Code] = &[
     UNKNOWN_OPTION,
     INVALID_OPTION,
     TYPED_FIELD,
+    INVALID_KEY,
     UNKNOWN_EXTENSION,
 ];
 
@@ -39,6 +43,17 @@ impl Target for ClaudeTarget {
         TargetId::new("claude")
     }
 
+    fn may_own(&self, path: &RelPath) -> bool {
+        let components: Vec<&str> = path.components().collect();
+        match components.as_slice() {
+            [".claude", "skills", name, _, ..] => {
+                let inside = path.as_str().strip_prefix(".claude/");
+                Name::parse(name).is_ok() && inside.is_some_and(|inside| !is_reserved(inside))
+            }
+            _ => false,
+        }
+    }
+
     fn render(
         &self,
         ir: &Ir,
@@ -49,14 +64,10 @@ impl Target for ClaudeTarget {
         let mut artifacts = Vec::new();
         let mut grants = BTreeMap::new();
         for skill in &ir.skills {
-            match skill::render(skill, &mut findings) {
-                Ok((files, granted)) => {
-                    artifacts.extend(files);
-                    if !granted.is_empty() {
-                        grants.insert(skill.meta.id.clone(), granted);
-                    }
-                }
-                Err(error) => findings.push(error),
+            let (files, granted) = skill::render(skill, &mut findings);
+            artifacts.extend(files);
+            if !granted.is_empty() {
+                grants.insert(skill.meta.id.clone(), granted);
             }
         }
         let state = DesiredState::new("loose", artifacts, grants);
