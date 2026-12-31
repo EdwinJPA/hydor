@@ -9,4 +9,5 @@ expression: "sandbox.text(\".worktreeinclude\")"
 /.claude/skills/review/
 /.hydor/state.json
 /.worktreeinclude
+/hydor.local.toml
 # <<< hydor .

@@ -1,5 +1,7 @@
 //! `hydor.toml`: which packs a project uses and how its output is generated.
 
+mod layers;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings, Location};
@@ -9,6 +11,8 @@ use crate::document::{
 use crate::git::{GitRef, GitUrl, GitUrlError};
 use crate::id::{Name, RelPath, TargetId};
 use crate::profile::{Pattern, Profile};
+
+pub use layers::{Layers, load_manifest};
 
 /// The project has no `hydor.toml`.
 pub const NOT_FOUND: Code = Code::new("manifest.not_found");
@@ -42,6 +46,14 @@ pub const INVALID_SOURCE: Code = Code::new("manifest.invalid_source");
 pub const INVALID_URL: Code = Code::new("manifest.invalid_url");
 /// The address of a repository carries a password or a token.
 pub const URL_WITH_CREDENTIALS: Code = Code::new("manifest.url_with_credentials");
+/// The project already has a `hydor.toml`.
+pub const ALREADY_EXISTS: Code = Code::new("manifest.already_exists");
+/// There is already a source with that name.
+pub const DUPLICATE_SOURCE: Code = Code::new("manifest.duplicate_source");
+/// The path of a pack is complete, so it only exists in one machine.
+pub const ABSOLUTE_PATH: Code = Code::new("manifest.absolute_path");
+/// A personal file has something that only the manifest of the team can have.
+pub const NOT_ALLOWED_IN_LAYER: Code = Code::new("manifest.not_allowed_in_layer");
 
 /// Every code of this module.
 pub const CODES: &[Code] = &[
@@ -60,6 +72,10 @@ pub const CODES: &[Code] = &[
     INVALID_SOURCE,
     INVALID_URL,
     URL_WITH_CREDENTIALS,
+    ALREADY_EXISTS,
+    DUPLICATE_SOURCE,
+    ABSOLUTE_PATH,
+    NOT_ALLOWED_IN_LAYER,
 ];
 
 const FORMAT: Codes = Codes {
@@ -132,6 +148,34 @@ pub enum Source {
 }
 
 impl Source {
+    /// Source for a folder of this machine.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it is empty or of another machine: looking at it would already send something there.
+    pub fn folder(text: &str, location: Location) -> Result<Self, Diagnostic> {
+        if text.replace('\\', "/").starts_with("//") {
+            return Err(Diagnostic::error(
+                INVALID_VALUE,
+                "`path` no puede ser una ruta de red",
+                "copia el pack a una carpeta local o usa una fuente git",
+            )
+            .at(location));
+        }
+        if text.trim().is_empty() {
+            return Err(Diagnostic::error(
+                INVALID_VALUE,
+                "`path` está vacío",
+                "escribe la carpeta del pack, relativa a `hydor.toml`",
+            )
+            .at(location));
+        }
+        Ok(Self::Path {
+            path: text.to_owned(),
+            location,
+        })
+    }
+
     /// Text that identifies it in the lock, such as `path+../schemas`.
     pub fn label(&self) -> String {
         match self {
@@ -448,28 +492,7 @@ fn invalid_source(message: impl Into<String>, location: &Location) -> Diagnostic
 }
 
 fn read_path(entry: &Entry) -> Result<Source, Diagnostic> {
-    let text = entry.text(&FORMAT)?;
-    let location = entry.node.location.clone();
-    if text.replace('\\', "/").starts_with("//") {
-        return Err(Diagnostic::error(
-            INVALID_VALUE,
-            "`path` no puede ser una ruta de red",
-            "copia el pack a una carpeta local o usa una fuente git",
-        )
-        .at(location));
-    }
-    if text.trim().is_empty() {
-        return Err(Diagnostic::error(
-            INVALID_VALUE,
-            "`path` está vacío",
-            "escribe la carpeta del pack, relativa a `hydor.toml`",
-        )
-        .at(location));
-    }
-    Ok(Source::Path {
-        path: text.to_owned(),
-        location,
-    })
+    Source::folder(entry.text(&FORMAT)?, entry.node.location.clone())
 }
 
 fn read_git(entry: &Entry, fields: &Fields<'_>, own: &mut Findings) -> Option<Source> {
@@ -477,28 +500,13 @@ fn read_git(entry: &Entry, fields: &Fields<'_>, own: &mut Findings) -> Option<So
     let location = entry.node.location.clone();
     let url = match GitUrl::parse(text) {
         Ok(url) => Some(url),
-        Err(GitUrlError::Invalid) => {
-            own.push(
-                Diagnostic::error(
-                    INVALID_URL,
-                    "la dirección del repositorio no es válida",
-                    "usa `https://`, `ssh://`, `usuario@host:ruta` o `file:///ruta`",
-                )
-                .at(location.clone()),
-            );
+        Err(error) => {
+            own.push(url_error(error).at(location.clone()));
+            if error == GitUrlError::Credentials {
+                own.hide_sources();
+                return None;
+            }
             None
-        }
-        Err(GitUrlError::Credentials) => {
-            own.push(
-                Diagnostic::error(
-                    URL_WITH_CREDENTIALS,
-                    "la dirección del repositorio lleva una contraseña, un token o parámetros",
-                    "quítala y deja que git use tus credenciales; si llegó a un repositorio, cámbiala",
-                )
-                .at(location.clone()),
-            );
-            own.hide_sources();
-            return None;
         }
     };
     let references = ["tag", "rev", "branch"].iter();
@@ -528,6 +536,22 @@ fn read_git(entry: &Entry, fields: &Fields<'_>, own: &mut Findings) -> Option<So
         subdir,
         location,
     })
+}
+
+/// Explains why an address is rejected, without showing it.
+pub fn url_error(error: GitUrlError) -> Diagnostic {
+    match error {
+        GitUrlError::Invalid => Diagnostic::error(
+            INVALID_URL,
+            "la dirección del repositorio no es válida",
+            "usa `https://`, `ssh://`, `usuario@host:ruta` o `file:///ruta`",
+        ),
+        GitUrlError::Credentials => Diagnostic::error(
+            URL_WITH_CREDENTIALS,
+            "la dirección del repositorio lleva una contraseña, un token o parámetros",
+            "quítala y deja que git use tus credenciales; si llegó a un repositorio, cámbiala",
+        ),
+    }
 }
 
 fn read_reference(entry: &Entry) -> Result<GitRef, Diagnostic> {

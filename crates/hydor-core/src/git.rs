@@ -139,7 +139,7 @@ pub enum GitRef {
 
 impl GitRef {
     /// Reads the value of a key of the manifest, unless git could take it for something else.
-    pub(crate) fn parse(key: &str, text: &str) -> Option<Self> {
+    pub fn parse(key: &str, text: &str) -> Option<Self> {
         match key {
             "tag" if is_reference(text) => Some(Self::Tag(text.to_owned())),
             "branch" if is_reference(text) => Some(Self::Branch(text.to_owned())),

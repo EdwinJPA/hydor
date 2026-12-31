@@ -21,6 +21,8 @@ use tracing::debug;
 const OLDEST: (u32, u32) = (2, 31);
 /// Start of a file that Git LFS leaves in place of the real one.
 const LFS_POINTER: &[u8] = b"version https://git-lfs.github.com/spec/";
+/// Most tags that are proposed to somebody who does not know which one to use.
+const MAX_TAGS: usize = 3;
 /// Most characters of the output of git in an error.
 const MAX_SHOWN: usize = 400;
 /// Most bytes that git can write when it is not known how many to expect.
@@ -58,6 +60,13 @@ pub trait Git {
         url: &GitUrl,
         reference: &GitRef,
     ) -> Result<Option<CommitId>, GitError>;
+
+    /// Most recent tags of the origin, by version.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the origin cannot be read.
+    fn tags(&self, repo: &Path, url: &GitUrl) -> Result<Vec<String>, GitError>;
 
     /// Whole commit of an abbreviated one, or nothing if there is none or there are several.
     ///
@@ -370,6 +379,30 @@ impl Git for SystemGit {
             found.and_then(|(commit, _)| CommitId::parse(commit).ok())
         };
         Ok(find(&peeled).or_else(|| find(&name)))
+    }
+
+    fn tags(&self, repo: &Path, url: &GitUrl) -> Result<Vec<String>, GitError> {
+        self.init(repo)?;
+        let sort = "--sort=-version:refname";
+        let args = [
+            "ls-remote",
+            "--quiet",
+            "--tags",
+            "--refs",
+            sort,
+            "--",
+            url.as_str(),
+        ];
+        let output = self.run_in(repo, &args)?;
+        let text = String::from_utf8_lossy(&output);
+        let names = text
+            .lines()
+            .filter_map(|line| line.split_once("\trefs/tags/"));
+        let names = names.map(|(_, name)| name.to_owned());
+        Ok(names
+            .filter(|name| GitRef::parse("tag", name).is_some())
+            .take(MAX_TAGS)
+            .collect())
     }
 
     fn expand(

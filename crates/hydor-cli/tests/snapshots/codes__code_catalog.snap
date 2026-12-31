@@ -21,6 +21,9 @@ fs.locked
 fs.worktree_unsupported
 lock.invalid
 lock.unsupported_version
+manifest.absolute_path
+manifest.already_exists
+manifest.duplicate_source
 manifest.invalid_name
 manifest.invalid_pattern
 manifest.invalid_source
@@ -29,6 +32,7 @@ manifest.invalid_toml
 manifest.invalid_url
 manifest.invalid_value
 manifest.missing_field
+manifest.not_allowed_in_layer
 manifest.not_found
 manifest.path_not_found
 manifest.unknown_key

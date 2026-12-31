@@ -59,6 +59,17 @@ pub struct GitSource<'a> {
     pub location: &'a Location,
 }
 
+/// Most recent tags of a repository, or none if it cannot be read.
+pub fn last_tags(url: &GitUrl, cache: &Cache, git: &dyn Git) -> Vec<String> {
+    let Ok((repo, _guard)) = cache.repository(url) else {
+        return Vec::new();
+    };
+    git.tags(&repo, url).unwrap_or_else(|error| {
+        debug!("no se pueden leer los tags: {error:?}");
+        Vec::new()
+    })
+}
+
 impl GitSource<'_> {
     /// Finds the pack: the one of the lock if there is one, or else the one that the reference
     /// names now.

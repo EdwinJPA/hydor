@@ -142,6 +142,15 @@ impl Diagnostic {
 pub struct Diagnostics(Vec<Diagnostic>);
 
 impl Diagnostics {
+    /// The same problems without the positions in a file, which does not have that text yet.
+    #[must_use]
+    pub fn without_positions_in(mut self, file: &str) -> Self {
+        for found in &mut self.0 {
+            found.location.take_if(|at| at.file == file);
+        }
+        self
+    }
+
     /// The diagnostics, sorted by position and code.
     pub fn into_vec(self) -> Vec<Diagnostic> {
         self.0

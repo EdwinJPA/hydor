@@ -284,6 +284,8 @@ pub struct BlockEdit {
 const STATE_FOLDER: &str = "/.hydor/";
 const STATE_FILE: &str = "/.hydor/state.json";
 const INCLUDE_FILE: &str = "/.worktreeinclude";
+/// What a person changes only in one copy of a project.
+const LOCAL_FILE: &str = "/hydor.local.toml";
 
 impl Blocks<'_> {
     /// Compares the blocks that the project needs with the ones that it has.
@@ -292,13 +294,13 @@ impl Blocks<'_> {
         let prefix = self.repository.map_or("", |one| one.prefix.as_str());
         let has_private = !self.private.is_empty();
         let is_root = self.repository.is_some() && prefix.is_empty();
-        let included = self.lines(self.private, "", &[STATE_FILE, INCLUDE_FILE]);
+        let included = self.lines(self.private, "", &[STATE_FILE, INCLUDE_FILE, LOCAL_FILE]);
         let included = included.into_iter().filter(|_| is_root && has_private);
         let include = Block {
             file: BlockFile::WorktreeInclude,
             id: ".".to_owned(),
             lines: included.collect(),
-            known: self.lines(self.known, "", &[STATE_FILE, INCLUDE_FILE]),
+            known: self.lines(self.known, "", &[STATE_FILE, INCLUDE_FILE, LOCAL_FILE]),
             registered: self.registered.to_vec(),
         };
         self.add(&mut plan, include, texts);
@@ -307,15 +309,19 @@ impl Blocks<'_> {
         };
         let is_ours = plan.records.iter().any(|record| record.created_file);
         let own: &[&str] = match (self.has_state, is_ours) {
-            (true, true) => &[STATE_FOLDER, INCLUDE_FILE],
-            (true, false) => &[STATE_FOLDER],
+            (true, true) => &[STATE_FOLDER, LOCAL_FILE, INCLUDE_FILE],
+            (true, false) => &[STATE_FOLDER, LOCAL_FILE],
             (false, _) => &[],
         };
         let exclude = Block {
             file: BlockFile::Exclude,
             id: repository.id.clone(),
             lines: self.lines(self.private, prefix, own),
-            known: self.lines(self.known, prefix, &[STATE_FOLDER, INCLUDE_FILE]),
+            known: self.lines(
+                self.known,
+                prefix,
+                &[STATE_FOLDER, LOCAL_FILE, INCLUDE_FILE],
+            ),
             registered: self.registered.to_vec(),
         };
         self.add(&mut plan, exclude, texts);
@@ -512,6 +518,14 @@ mod tests {
     }
 
     #[test]
+    fn an_untouched_block_has_no_lines_of_the_user() {
+        let first = put(&["/a"], Some("")).record.unwrap();
+        let after = block(&["/b"], &[], &[first]).rewrite(Some(A)).unwrap();
+        assert_eq!(after.moved, Vec::<String>::new());
+        assert_eq!(after.text, Some(A.replace("/a", "/b")));
+    }
+
+    #[test]
     fn row_b4_moves_lines_of_the_user_out() {
         let first = put(&["/a"], Some("")).record.unwrap();
         let text = "# >>> hydor .\n/a\nmío\n# nota\n# <<< hydor .\nsuyo\n";
@@ -603,6 +617,7 @@ mod tests {
             ("p:skill/review", ".claude/skills/review/SKILL.md"),
             ("p:skill/review", ".claude/skills/review/docs/a.md"),
             ("p:rule/rules", ".claude/rules/rules.md"),
+            ("p:skill/skills", ".claude/skills/skills/SKILL.md"),
             ("p:hook/check", ".claude/settings.local.json"),
             ("p:hook/check", ".claude/hydor/p/check/a.sh"),
             ("p:command/a", ".claude/commands/con [corchetes].md"),
@@ -616,6 +631,7 @@ mod tests {
         let find = |prefix| patterns(files.iter().map(|(id, path)| (id, path)), prefix);
         let expected = lines(&[
             "/.claude/skills/review/",
+            "/.claude/skills/skills/",
             "/.claude/rules/rules.md",
             "/.claude/settings.local.json",
             "/.claude/hydor/p/check/",

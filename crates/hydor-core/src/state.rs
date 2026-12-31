@@ -1019,6 +1019,44 @@ mod tests {
     }
 
     #[test]
+    fn blocks_are_registered_only_if_they_were_written() {
+        let blocks = |lines: &str| format!("mío\n# >>> hydor .\n{lines}# <<< hydor .\n");
+        let record = |lines: &str| BlockRecord {
+            file: BlockFile::Exclude,
+            id: ".".to_owned(),
+            hash: hash_of(&blocks(lines), ".").unwrap(),
+            created_file: false,
+            added_newline: true,
+        };
+        let run = |old: Option<BlockRecord>, new: Option<BlockRecord>, text: &str| {
+            let mut state = state(&[], vec![]);
+            state.blocks = old.into_iter().collect();
+            state.pending.as_mut().unwrap().blocks = vec![JournalBlock {
+                file: BlockFile::Exclude,
+                id: ".".to_owned(),
+                record: new,
+            }];
+            let observed = Observed {
+                blocks: BTreeMap::from([(BlockFile::Exclude, text.to_owned())]),
+                ..Observed::default()
+            };
+            state.recover(&observed, &BTreeSet::new()).state.blocks
+        };
+        let (old, new) = (record("/a\n"), record("/b\n"));
+        assert_eq!(
+            run(None, Some(new.clone()), &blocks("/b\n")),
+            std::slice::from_ref(&new)
+        );
+        assert_eq!(run(None, Some(new.clone()), "mío\n"), []);
+        let changed = |text: &str| run(Some(old.clone()), Some(new.clone()), text);
+        assert_eq!(changed(&blocks("/b\n")), std::slice::from_ref(&new));
+        assert_eq!(changed(&blocks("/a\n")), std::slice::from_ref(&old));
+        let removed = |text: &str| run(Some(old.clone()), None, text);
+        assert_eq!(removed("mío"), []);
+        assert_eq!(removed(&blocks("/a\n")), std::slice::from_ref(&old));
+    }
+
+    #[test]
     fn containers_that_do_not_exist_are_forgotten() {
         let state = editing(&[], &[entry("a", "Stop", "D")]);
         let observed = Observed::default();
