@@ -6,7 +6,9 @@ cli.invalid_data_folder
 cli.unknown_destination
 cli.unknown_resource
 cli.usage
+fs.block_restored
 fs.blocked_path
+fs.broken_block
 fs.conflict
 fs.drift
 fs.entry_missing
@@ -16,6 +18,7 @@ fs.kept_adopted
 fs.kept_blocked
 fs.kept_edited
 fs.locked
+fs.worktree_unsupported
 lock.invalid
 lock.unsupported_version
 manifest.invalid_name

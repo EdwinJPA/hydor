@@ -93,6 +93,11 @@ impl Diagnostic {
         Self::new(Severity::Warning, code, message, Some(help.into()))
     }
 
+    /// Something worth knowing that needs nothing from the user right now.
+    pub fn info(code: Code, message: impl Into<String>, help: impl Into<String>) -> Self {
+        Self::new(Severity::Info, code, message, Some(help.into()))
+    }
+
     fn new(
         severity: Severity,
         code: Code,

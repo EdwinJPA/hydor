@@ -2,6 +2,7 @@
 //!
 //! Nothing in this crate reads the disk, runs processes or uses the network.
 
+pub mod blocks;
 pub mod diagnostic;
 pub mod document;
 mod entries;
