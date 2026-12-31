@@ -1,0 +1,12 @@
+---
+source: crates/hydor-cli/tests/git_visibility.rs
+expression: "sandbox.text(\".worktreeinclude\")"
+---
+# >>> hydor .
+/.claude/hydor/p/fin/
+/.claude/rules/a.md
+/.claude/settings.local.json
+/.claude/skills/review/
+/.hydor/state.json
+/.worktreeinclude
+# <<< hydor .

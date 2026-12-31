@@ -1,0 +1,18 @@
+---
+source: crates/hydor-cli/tests/git_visibility.rs
+expression: text.stdout
+---
+claude (loose)
+  + .claude/hydor/p/fin/a.sh                 p:hook/fin
+  + .claude/rules/a.md                       p:rule/a
+  + .claude/settings.local.json#/hooks/Stop  p:hook/fin
+  + .claude/skills/review/SKILL.md           p:skill/review
+  + .claude/skills/review/docs/a.md          p:skill/review
+  + .mcp.json#/mcpServers/db                 p:mcp/db
+git
+  + .worktreeinclude   lo que se copia a un worktree nuevo
+  + .git/info/exclude  lo que git no muestra
+
+8 cambios; hydor.lock se actualiza
+Aplicado
+Recursos aprobados: 2

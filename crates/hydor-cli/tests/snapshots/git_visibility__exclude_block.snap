@@ -1,0 +1,12 @@
+---
+source: crates/hydor-cli/tests/git_visibility.rs
+expression: "{\n    let after = fs::read_to_string(sandbox.path(EXCLUDE)).unwrap();\n    after[before.len()..].to_owned()\n}"
+---
+# >>> hydor .
+/.claude/hydor/p/fin/
+/.claude/rules/a.md
+/.claude/settings.local.json
+/.claude/skills/review/
+/.hydor/
+/.worktreeinclude
+# <<< hydor .
