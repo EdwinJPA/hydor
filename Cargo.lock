@@ -262,6 +262,10 @@ dependencies = [
 [[package]]
 name = "hydor-fs"
 version = "0.1.0"
+dependencies = [
+ "hydor-core",
+ "tempfile",
+]
 
 [[package]]
 name = "hydor-source"
