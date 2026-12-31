@@ -213,12 +213,31 @@ fn missing_reference(place: &Place, url: &GitUrl) -> Diagnostic {
 }
 
 /// Path from the root of the project to a folder, as the manifest writes it, and whether it had to be
-/// complete because no relative one exists.
+/// complete because no relative one exists. It is the one that the user sees, unless a link on the
+/// way makes it lead to another place.
 fn relative(root: &Path, path: &str) -> (String, bool) {
-    let shown = |path: &Path| path.to_string_lossy().replace('\\', "/");
-    let (Some(root), Some(target)) = (complete(root), complete(Path::new(path))) else {
-        return (path.replace('\\', "/"), false);
+    let path = Path::new(path);
+    let target = complete(path).unwrap_or_else(|| path.to_owned());
+    let seen = complete(root).and_then(|root| steps(&root, &target));
+    let found = match (root.canonicalize(), path.canonicalize()) {
+        (Ok(root), Ok(real)) => {
+            let arrives = |steps: &String| {
+                let found = root.join(steps).canonicalize();
+                found.is_ok_and(|found| found == real)
+            };
+            seen.filter(arrives).or_else(|| steps(&root, &real))
+        }
+        _ => seen,
     };
+    found.map_or_else(|| (shown(&target), true), |steps| (steps, false))
+}
+
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Steps from a folder to another one, if they have something in common.
+fn steps(root: &Path, target: &Path) -> Option<String> {
     let (from, to): (Vec<Component<'_>>, Vec<Component<'_>>) =
         (root.components().collect(), target.components().collect());
     let is_same = |(a, b): &(&Component<'_>, &Component<'_>)| match (a, b) {
@@ -229,14 +248,16 @@ fn relative(root: &Path, path: &str) -> (String, bool) {
     };
     let shared = from.iter().zip(&to).take_while(is_same).count();
     if shared == 0 {
-        return (shown(&target), true);
+        return None;
     }
     let up = from[shared..].iter().map(|_| Component::ParentDir);
     let parts: PathBuf = up.chain(to[shared..].iter().copied()).collect();
-    match shown(&parts) {
-        same if same.is_empty() => (".".to_owned(), false),
-        inside => (inside, false),
-    }
+    let steps = shown(&parts);
+    Some(if steps.is_empty() {
+        ".".to_owned()
+    } else {
+        steps
+    })
 }
 
 /// Complete path without `.` or `..`, as the user sees it: links are not followed.

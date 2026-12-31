@@ -17,6 +17,7 @@ Comprobado el 2026-12-31 en Windows 11 con Rust 1.100.1 y git 2.56.1. Las prueba
 | `--json` de `init` y `add` | `adds_local_pack`, `adds_git_pack` | Pasan las 2 |
 | URL con credenciales | `add_rejects_credentials_without_showing_them` | Pasa |
 | Primer uso | Los pasos de «Empezar» de `README.md`, a mano, en una carpeta vacía | Todos con código 0; tras `clean` solo quedan `hydor.toml` y `hydor.lock` |
+| Proyecto detrás de un enlace, como `/var` en macOS | `a_folder_is_found_when_the_project_is_behind_a_link` | Falla sin la corrección y pasa con ella |
 
 ## Review
 

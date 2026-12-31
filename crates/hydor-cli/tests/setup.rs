@@ -6,7 +6,7 @@ mod support;
 use std::fs;
 
 use serde_json::json;
-use support::{PACK, Sandbox, link_file, run_with, run_with_env};
+use support::{PACK, Sandbox, link_file, link_folder, run_with, run_with_env};
 
 const DONE: (i32, Vec<String>) = (0, Vec::new());
 const MINIMAL: &str = "schema_version = 1\n\n[project]\ntargets = [\"claude\"]\n";
@@ -120,6 +120,21 @@ fn a_folder_is_relative_to_the_manifest() {
         let line = format!("{name} = {{ path = \"../pack\" }}\n");
         assert!(sandbox.text("hydor.toml").contains(&line), "{source}");
     }
+}
+
+#[test]
+fn a_folder_is_found_when_the_project_is_behind_a_link() {
+    let sandbox = Sandbox::new();
+    sandbox.write("real/deep/project/hydor.toml", MINIMAL);
+    sandbox.write("real/deep/pack/hydor-pack.toml", PACK);
+    link_folder(&sandbox.path("real/deep"), &sandbox.path("link"));
+    let project = sandbox.path("link/project");
+    let project = project.to_str().unwrap();
+    let args = ["add", ".", "--name", "pack", "--project", project];
+    let run = run_with(&sandbox.path("real/deep/pack"), &args, &sandbox.data());
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let manifest = fs::read_to_string(sandbox.path("real/deep/project/hydor.toml")).unwrap();
+    assert!(manifest.ends_with("pack = { path = \"../pack\" }\n"));
 }
 
 #[test]

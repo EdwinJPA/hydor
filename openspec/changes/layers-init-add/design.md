@@ -28,6 +28,7 @@ pub const INITIAL_MANIFEST: &str;
 - `Location.file` de cada valor es el de su capa: un error en la capa de usuario señala su archivo.
 - El nombre de la fuente, sin `--name`, es el último segmento de la ruta o URL, sin `.git`, en minúsculas y con `_`, `.` y espacios convertidos en guion. Si no cumple `Name`, `cli.invalid_name` pide `--name`.
 - Una ruta se guarda relativa al manifiesto y con `/`. Si está en otra unidad de Windows, se guarda absoluta con un aviso `manifest.absolute_path`.
+- Si el proyecto está detrás de un enlace, la ruta que ve el usuario puede llevar a otro sitio. `add` la comprueba desde la ubicación real y, si no llega al pack, guarda la que une las dos ubicaciones reales.
 
 ## Errors
 

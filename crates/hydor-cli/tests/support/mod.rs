@@ -203,3 +203,13 @@ pub fn link_file(target: &Path, link: &Path) {
 pub fn link_file(target: &Path, link: &Path) {
     std::os::windows::fs::symlink_file(target, link).unwrap();
 }
+
+#[cfg(unix)]
+pub fn link_folder(target: &Path, link: &Path) {
+    link_file(target, link);
+}
+
+#[cfg(windows)]
+pub fn link_folder(target: &Path, link: &Path) {
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
