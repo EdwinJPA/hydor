@@ -68,6 +68,7 @@ impl ProjectLock { pub fn acquire(root: &Path) -> Result<Self, Diagnostics>; }
 ## Concurrency
 
 - `ProjectLock` usa `File::try_lock` sobre `.hydor/sync.lock`; el sistema lo libera al morir el proceso.
+- Nada de `.hydor/` se abre si es un enlace, y un temporal que ya existe se borra en vez de abrirse: un repositorio puede traerlos.
 - `plan` y `status` no lo toman y pueden ver un `sync` a medias: aplican la recuperación en memoria, sin escribirla.
 
 ## Dependencies

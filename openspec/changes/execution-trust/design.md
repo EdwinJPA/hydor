@@ -11,33 +11,39 @@
 | Module | Responsibility | May depend on |
 | --- | --- | --- |
 | `hydor-core::trust` | Hash de confianza, `Approvals`, pendientes | `target`, `id` |
-| `hydor-target-claude::{extensions, embedded}` | Concesiones y rutas ajenas | `hydor-core` |
+| `hydor-target-claude::{extensions, embedded, foreign}` | Concesiones y rutas ajenas | `hydor-core` |
 | `hydor-fs::approvals` | Leer y escribir el archivo del usuario | `atomic` |
-| `hydor-cli::ui::prompt` | Preguntar en terminal | — |
+| `hydor-cli::ui::trust` | Mostrar lo que pide un recurso, en `plan` y en la pregunta | `hydor-core` |
 | `hydor-cli::app::sync` | Exigir las aprobaciones antes de `apply` | Todos |
 
 ## Interfaces
 
 ```rust
-pub fn trust_hash(artifacts: &[&Artifact]) -> ContentHash;
 pub struct Approvals(BTreeMap<ResourceId, ContentHash>);
+impl Approvals { pub fn of(desired: &DesiredState) -> Self; }
 pub enum TrustReason { New, Changed }
 pub struct TrustRequest { pub resource: ResourceId, pub reason: TrustReason, pub grants: Vec<Grant>, pub hash: ContentHash }
 pub fn pending(desired: &DesiredState, approvals: &Approvals) -> Vec<TrustRequest>;
 
-pub trait Approver { fn decide(&mut self, requests: &[TrustRequest]) -> std::io::Result<BTreeSet<ResourceId>>; }
+pub type Ask<'a> = &'a mut dyn FnMut(&TrustRequest) -> bool;
 
-pub fn approvals_path(data_dir: &Path, project_root: &Path) -> std::io::Result<PathBuf>;
+impl ApprovalStore {
+    pub fn new(data: &Path, root: &Path) -> Result<Self, Diagnostic>;
+    pub fn read(&self) -> Result<Approvals, Diagnostic>;
+}
 ```
 
-- `Approver` tiene tres implementaciones: terminal, respuestas de `--yes` y `--approve`, y ninguna.
+- `app::sync` recibe las respuestas de `--yes` y `--approve` y, si hay una persona, una función que pregunta. Sin ella, lo que falta detiene el `sync`.
+- `TargetPlan` lleva las aprobaciones que tienen que quedar guardadas; `hydor-fs::apply` las escribe entre el state y el lock.
+- `plan_hash` incluye el hash de cada recurso pendiente: `--expect-plan` con `--yes` no puede aprobar otra cosa.
+- Los casos de uso reciben la raíz y la carpeta de datos en `Place`; solo `lib.rs` lee variables de entorno.
 - En terminal, una pregunta por recurso, con `s` o `n`; Intro sin texto es que no.
 - `Change` gana `trust: Option<TrustRequest>` y `Action` gana `Approve`.
 - La ruta del proyecto se canoniza y se escribe con `/`; en Windows, con la letra de unidad en mayúscula y sin `\\?\`.
 
 ## Errors
 
-Códigos nuevos: `trust.required`, `trust.changed`, `trust.store_invalid`, `cli.unknown_resource`, `target.claude.foreign_executable_path`. Desaparece `target.claude.needs_trust`: el snapshot del catálogo lo muestra. Un archivo de aprobaciones ilegible es `trust.store_invalid`: se nombra su ruta y no se sobrescribe.
+Códigos nuevos: `trust.required`, `trust.changed`, `trust.store_invalid`, `cli.unknown_resource`, `cli.invalid_data_folder`, `target.claude.foreign_executable_path`. Desaparece `target.claude.needs_trust`: el snapshot del catálogo lo muestra. Un archivo de aprobaciones ilegible es `trust.store_invalid`: se nombra su ruta y no se sobrescribe.
 
 ## Data
 

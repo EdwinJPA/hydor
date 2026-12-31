@@ -36,7 +36,7 @@ pub enum KeptReason { Adopted, Edited, Blocked }
 
 ## Data
 
-Al terminar `clean` sin nada conservado se borra `.hydor/` entera, incluido `sync.lock`, después de soltar el bloqueo. Si aparece otro proceso entre medias, la carpeta se deja.
+Al terminar `clean` sin nada conservado se borra `.hydor/` entera. En Unix, `sync.lock` se borra con el bloqueo tomado, y quien ya lo tenía abierto ve que no tiene enlaces y vuelve a empezar. En Windows se abre sin permitir que otro lo borre: si alguien lo toma entre medias, el borrado falla y la carpeta se queda.
 
 ## Concurrency
 
