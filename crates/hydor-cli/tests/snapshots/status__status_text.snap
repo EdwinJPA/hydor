@@ -1,0 +1,12 @@
+---
+source: crates/hydor-cli/tests/status.rs
+expression: run.stdout
+---
+Packs
+  p  1.2.0  path+../pack
+
+Recursos
+  editado       p:skill/edited
+  pendiente     p:skill/new
+  aplicado      p:skill/review
+  en conflicto  p:skill/taken

@@ -3,3 +3,5 @@
 
 *.png binary
 *.jpg binary
+
+tests/fixtures/packs/reference/** -text

@@ -1,0 +1,8 @@
+---
+source: crates/hydor-cli/tests/clean.rs
+expression: run.stdout
+---
+  - .claude/skills/review/SKILL.md   p:skill/review
+  - .claude/skills/review/docs/a.md  p:skill/review
+
+Borrados: 2. Conservados: 0.

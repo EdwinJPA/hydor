@@ -1,0 +1,27 @@
+---
+source: crates/hydor-cli/tests/diff.rs
+expression: run.stdout
+---
+claude (loose)
+  ~ .claude/skills/review/SKILL.md  p:skill/review
+  ~ .claude/skills/review/logo.bin  p:skill/review
+  + .claude/skills/review/new.md    p:skill/review
+  - .claude/skills/review/old.md    p:skill/review
+
+4 cambios; hydor.lock se actualiza
+
+.claude/skills/review/SKILL.md
+    name: "review"
+    description: "Revisa"
+    ---
+  - Pasos
+  + Otros
+
+.claude/skills/review/logo.bin
+  binario: 3 → 4 bytes
+
+.claude/skills/review/new.md
+  + hola
+
+.claude/skills/review/old.md
+  - adiós

@@ -1,0 +1,32 @@
+---
+source: crates/hydor-cli/tests/sync.rs
+expression: "sandbox.text(\".hydor/state.json\")"
+---
+{
+  "schema_version": 1,
+  "targets": {
+    "claude": {
+      "files": {
+        ".claude/skills/review/SKILL.md": {
+          "hash": "sha256:8b7bbd0b5bc1fd2aef0f0cfb14fcac0d74a616fa422c1575315a738481718ab9",
+          "resource": "p:skill/review",
+          "origin": "created"
+        },
+        ".claude/skills/review/docs/a.md": {
+          "hash": "sha256:d9f86d34b0b0e31f595fb0932c06c77b3f18ea32b9f870f5328b6748a844e210",
+          "resource": "p:skill/review",
+          "origin": "created"
+        }
+      }
+    }
+  },
+  "created": {
+    "dirs": [
+      ".claude",
+      ".claude/skills",
+      ".claude/skills/review",
+      ".claude/skills/review/docs"
+    ]
+  },
+  "pending": null
+}

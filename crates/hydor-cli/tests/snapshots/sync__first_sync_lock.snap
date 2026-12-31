@@ -1,0 +1,10 @@
+---
+source: crates/hydor-cli/tests/sync.rs
+expression: "sandbox.text(\"hydor.lock\")"
+---
+schema_version = 1
+
+[[pack]]
+name   = "p"
+source = "path+../pack"
+hash   = "sha256:b1fcd4fdb0051f2e5bc0694562f1d66bdb35eace8a76d14368946c8432b4a197"

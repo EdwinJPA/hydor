@@ -1,0 +1,63 @@
+---
+source: crates/hydor-cli/tests/status.rs
+expression: "run.stdout.replace(&version, \"\\\"[version]\\\"\")"
+---
+{
+  "schema_version": 1,
+  "hydor_version": "[version]",
+  "command": "status",
+  "ok": true,
+  "data": {
+    "profile": null,
+    "packs": [
+      {
+        "name": "p",
+        "source": "path+../pack",
+        "version": "1.2.0",
+        "kind": "harness",
+        "description": null,
+        "commit": null,
+        "update_available": null
+      }
+    ],
+    "resources": [
+      {
+        "id": "p:skill/edited",
+        "kind": "skill",
+        "name": "edited",
+        "pack": "p",
+        "description": "Revisa",
+        "included": true,
+        "status": "drift"
+      },
+      {
+        "id": "p:skill/new",
+        "kind": "skill",
+        "name": "new",
+        "pack": "p",
+        "description": "Revisa",
+        "included": true,
+        "status": "pending"
+      },
+      {
+        "id": "p:skill/review",
+        "kind": "skill",
+        "name": "review",
+        "pack": "p",
+        "description": "Revisa",
+        "included": true,
+        "status": "applied"
+      },
+      {
+        "id": "p:skill/taken",
+        "kind": "skill",
+        "name": "taken",
+        "pack": "p",
+        "description": "Revisa",
+        "included": true,
+        "status": "conflict"
+      }
+    ]
+  },
+  "diagnostics": []
+}
