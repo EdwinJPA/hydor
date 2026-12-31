@@ -6,7 +6,7 @@ use std::path::Path;
 
 use hydor_core::diagnostic::{Code, Diagnostic, Diagnostics, Findings, Location};
 use hydor_core::id::RelPath;
-use hydor_core::pack::{self, Limits, MANIFEST_FILE, PackTree, RESOURCE_FOLDERS};
+use hydor_core::pack::{self, Limits, MANIFEST_FILE, MAX_DEPTH, PackTree, RESOURCE_FOLDERS};
 
 /// A file or folder of a pack cannot be read.
 pub const IO: Code = Code::new("source.io");
@@ -28,6 +28,7 @@ pub fn read_path_pack(root: &Path, label: &str, limits: &Limits) -> Result<PackT
         label: &label,
         limits,
         bytes: 0,
+        entries: 0,
         files: Vec::new(),
         findings: Findings::default(),
     };
@@ -49,6 +50,7 @@ struct Reader<'a> {
     label: &'a str,
     limits: &'a Limits,
     bytes: u64,
+    entries: usize,
     files: Vec<(RelPath, Vec<u8>)>,
     findings: Findings,
 }
@@ -72,8 +74,24 @@ impl Reader<'_> {
             );
             return Ok(());
         }
+        self.entries += 1;
+        if self.entries > self.limits.files {
+            let limit = format!("más de {} archivos y carpetas", self.limits.files);
+            return Err(self.over_limit("el pack", &limit, self.label));
+        }
         if kind.is_dir() {
             return self.read_folder(path, &full);
+        }
+        if !kind.is_file() {
+            self.findings.push(
+                Diagnostic::error(
+                    pack::UNEXPECTED_FILE,
+                    "no es un archivo normal ni una carpeta",
+                    "sácalo del pack",
+                )
+                .at(self.at(path)),
+            );
+            return Ok(());
         }
         match RelPath::parse(path) {
             Ok(valid) => {
@@ -88,6 +106,11 @@ impl Reader<'_> {
     }
 
     fn read_folder(&mut self, path: &str, full: &Path) -> Result<(), Diagnostic> {
+        if path.split('/').count() > MAX_DEPTH {
+            let limit = format!("más de {MAX_DEPTH} niveles de carpetas");
+            let file = format!("{}/{path}", self.label);
+            return Err(self.over_limit("el pack", &limit, &file));
+        }
         let entries = fs::read_dir(full).and_then(Iterator::collect::<io::Result<Vec<_>>>);
         let mut entries = entries.map_err(|error| self.io_error(path, &error))?;
         entries.sort_by_key(DirEntry::file_name);
@@ -112,10 +135,6 @@ impl Reader<'_> {
     }
 
     fn read_file(&mut self, path: &str, full: &Path) -> Result<Vec<u8>, Diagnostic> {
-        if self.files.len() == self.limits.files {
-            let limit = format!("más de {} archivos", self.limits.files);
-            return Err(self.over_limit("el pack", &limit, self.label));
-        }
         let limit = self.limits.file_bytes;
         let mut bytes = Vec::new();
         File::open(full)
@@ -149,7 +168,7 @@ impl Reader<'_> {
     fn over_limit(&self, what: &str, limit: &str, file: &str) -> Diagnostic {
         Diagnostic::error(
             pack::LIMIT_EXCEEDED,
-            format!("{what} ocupa {limit}"),
+            format!("{what} tiene {limit}"),
             "saca del pack lo que no sea un recurso o divídelo en varios",
         )
         .at(Location::start(file))

@@ -114,13 +114,13 @@ fn rejects_too_many_files_and_too_much_content() {
         file_bytes: 1_000,
         pack_bytes,
     };
-    assert!(read_path_pack(folder.path(), "p", &limits(3, 1_000)).is_ok());
+    assert!(read_path_pack(folder.path(), "p", &limits(5, 1_000)).is_ok());
     assert_eq!(
-        codes(folder.path(), &limits(2, 1_000)),
+        codes(folder.path(), &limits(4, 1_000)),
         ["pack.limit_exceeded ../p"]
     );
     assert_eq!(
-        codes(folder.path(), &limits(3, 45)),
+        codes(folder.path(), &limits(5, 45)),
         ["pack.limit_exceeded ../p"]
     );
 }
@@ -141,6 +141,42 @@ fn keeps_other_errors_when_a_limit_is_exceeded() {
             "pack.symlink ../p/skills/a/a",
             "pack.limit_exceeded ../p/skills/a/b.bin"
         ]
+    );
+}
+
+#[test]
+fn rejects_deep_and_empty_folders() {
+    let folder = pack(&[]);
+    let deep: Vec<&str> = std::iter::repeat_n("d", 40).collect();
+    fs::create_dir_all(folder.path().join("skills").join(deep.join("/"))).unwrap();
+    let found = codes(folder.path(), &Limits::DEFAULT);
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0].starts_with("pack.limit_exceeded ../p/skills/d/d"),
+        "{found:?}"
+    );
+
+    let folder = pack(&[]);
+    for name in 0..10 {
+        fs::create_dir_all(folder.path().join(format!("skills/{name}"))).unwrap();
+    }
+    let limits = Limits {
+        files: 10,
+        ..Limits::DEFAULT
+    };
+    assert_eq!(codes(folder.path(), &limits), ["pack.limit_exceeded ../p"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_what_is_not_a_file() {
+    let folder = pack(&[("skills/a/SKILL.md", "x")]);
+    let pipe = folder.path().join("skills/a/pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    assert_eq!(
+        codes(folder.path(), &Limits::DEFAULT),
+        ["pack.unexpected_file ../p/skills/a/pipe"]
     );
 }
 

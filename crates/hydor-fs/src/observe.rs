@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hydor_core::diagnostic::{Code, Diagnostic};
-use hydor_core::id::{ContentHash, RelPath};
+use hydor_core::id::{ContentHash, RelPath, fold_case};
 use hydor_core::reconcile::{BlockReason, Observation, Observed};
 
 /// A file or folder of the project cannot be read or written.
@@ -49,14 +49,14 @@ impl Folders {
             let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
             for entry in fs::read_dir(&folder)? {
                 let name = entry?.file_name().to_string_lossy().into_owned();
-                names.entry(name.to_lowercase()).or_default().insert(name);
+                names.entry(fold_case(&name)).or_default().insert(name);
             }
             self.0.insert(folder.clone(), names);
         }
         let names = self
             .0
             .get(&folder)
-            .and_then(|names| names.get(&name.to_lowercase()));
+            .and_then(|names| names.get(&fold_case(name)));
         let other = names.filter(|names| !names.contains(name));
         let other = other.and_then(BTreeSet::first).and_then(|other| {
             let folder = path.as_str().strip_suffix(name)?;

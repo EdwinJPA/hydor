@@ -29,9 +29,17 @@ pub const CODES: &[Code] = &[LOCKED];
 ///
 /// # Errors
 ///
-/// Fails if it exists and cannot be read.
+/// Fails if it exists and cannot be read, or is a link: its content could be of another project.
 pub fn read(root: &Path, path: &str) -> Result<Option<Vec<u8>>, Diagnostic> {
-    match fs::read(root.join(path)) {
+    let full = root.join(path);
+    if fs::symlink_metadata(&full).is_ok_and(|metadata| metadata.is_symlink()) {
+        return Err(Diagnostic::error(
+            BLOCKED_PATH,
+            format!("`{path}` es un enlace simbólico"),
+            "sustitúyelo por el archivo real",
+        ));
+    }
+    match fs::read(full) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Diagnostic::error(
@@ -99,11 +107,11 @@ impl ProjectLock {
         }
     }
 
-    /// Gives it back and removes the folder of Hydor if it holds nothing else.
+    /// Gives it back and removes the folder of Hydor if it holds nothing else. If another run
+    /// starts in between, the folder is not empty and it stays.
     pub fn release(self, root: &Path) {
         drop(self.file);
         if !root.join(STATE_FILE).exists() {
-            // Another run may have started: then the folder is not empty and it stays.
             let removed = fs::remove_file(root.join(SYNC_FILE));
             let _ = removed.and_then(|()| fs::remove_dir(root.join(FOLDER)));
         }

@@ -242,11 +242,11 @@ impl<'a> Steps<'a> {
     }
 
     /// Removes the folders that Hydor created and that hold nothing anymore, from the deepest.
+    /// One that is not empty holds something of the user, and it stays.
     fn remove_folders(&self) {
         let needed = parents_of_records(&self.final_targets());
         for folder in self.job.state.created.dirs.iter().rev() {
             if !needed.contains(folder) {
-                // One that is not empty holds something of the user, and it stays.
                 let _ = fs::remove_dir(self.full(folder));
             }
         }
