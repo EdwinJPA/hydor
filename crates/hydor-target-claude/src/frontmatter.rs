@@ -2,10 +2,11 @@
 
 use serde_json::Value;
 
-/// Writes a Markdown file. Each field takes one line, with its value as JSON.
+/// Writes a Markdown file. Each field takes one line, with its value as JSON. A body that starts
+/// like a frontmatter goes after an empty one, so that Claude Code does not read it as fields.
 pub(crate) fn markdown(fields: &[(&str, Value)], body: &str) -> Vec<u8> {
     let mut text = String::new();
-    if !fields.is_empty() {
+    if !fields.is_empty() || body.trim_start().starts_with("---") {
         text.push_str("---\n");
         for (key, value) in fields {
             text.push_str(key);

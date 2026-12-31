@@ -1,19 +1,22 @@
 //! `extensions.claude`: which fields are harmless and which ones need approval.
 
 use hydor_core::diagnostic::{Diagnostic, Findings};
-use hydor_core::document::LocatedValue;
 use hydor_core::ir::Meta;
 use hydor_core::target::{Grant, GrantKind};
 use serde_json::Value;
 
-use crate::{INVALID_KEY, TYPED_FIELD, UNKNOWN_EXTENSION};
+use crate::{INVALID_KEY, TYPED_FIELD, UNKNOWN_EXTENSION, UNSUPPORTED_FIELD};
 
 /// Fields that a kind of resource accepts in `extensions.claude`.
 pub(crate) struct Rules {
     /// Fields that packs already have as their own.
-    pub(crate) typed: &'static [&'static str],
+    typed: &'static [&'static str],
+    /// Fields that Claude Code does not read in this kind of resource.
+    unsupported: &'static [&'static str],
     /// Fields that neither run anything nor widen permissions.
-    pub(crate) harmless: &'static [&'static str],
+    harmless: &'static [&'static str],
+    /// Fields that may run something or widen permissions, depending on their value.
+    sensitive: &'static [&'static str],
 }
 
 /// Rules of a skill.
@@ -24,6 +27,7 @@ pub(crate) const SKILL: Rules = Rules {
         "user-invocable",
         "disable-model-invocation",
     ],
+    unsupported: &[],
     harmless: &[
         "agent",
         "argument-hint",
@@ -40,7 +44,50 @@ pub(crate) const SKILL: Rules = Rules {
         "shell",
         "when_to_use",
     ],
+    sensitive: &["allowed-tools", "hooks"],
 };
+
+/// Rules of a command.
+pub(crate) const COMMAND: Rules = Rules {
+    typed: &["description", "argument-hint"],
+    unsupported: &["name", "paths"],
+    ..SKILL
+};
+
+/// Rules of an agent.
+pub(crate) const AGENT: Rules = Rules {
+    typed: &["name", "description", "model", "skills", "mcpServers"],
+    unsupported: &[],
+    harmless: &[
+        "autoCompactWindow",
+        "background",
+        "color",
+        "disallowedTools",
+        "effort",
+        "isolation",
+        "maxTurns",
+        "tools",
+    ],
+    sensitive: &[
+        "experimental",
+        "hooks",
+        "initialPrompt",
+        "memory",
+        "omitClaudeMd",
+        "permissionMode",
+    ],
+};
+
+/// Rules of a rule: Claude Code only reads its paths.
+pub(crate) const RULE: Rules = Rules {
+    typed: &["paths"],
+    unsupported: &[],
+    harmless: &[],
+    sensitive: &[],
+};
+
+/// Modes that never ask for less than the usual.
+const HARMLESS_MODES: &[&str] = &["default", "manual", "plan", "dontAsk"];
 
 /// Fields of `extensions.claude`, sorted by name, and what they grant.
 pub(crate) fn read(
@@ -51,37 +98,69 @@ pub(crate) fn read(
     let mut fields = Vec::new();
     let mut grants = Vec::new();
     for (key, located) in meta.extensions.get("claude").into_iter().flatten() {
-        if rules.typed.contains(&key.as_str()) {
-            findings.push(typed_field(meta, key, located));
-            continue;
-        }
-        if !is_field_name(key) {
-            findings.push(invalid_key(meta, key, located));
-            continue;
-        }
-        let mut grant = |kind, detail| {
-            grants.push(Grant {
-                kind,
-                detail,
-                location: located.location.clone(),
-            });
+        let has = |list: &[&str]| list.contains(&key.as_str());
+        let error = if has(rules.typed) {
+            Some(typed_field(key))
+        } else if has(rules.unsupported) {
+            Some(unsupported_field(key, meta))
+        } else if !is_field_name(key) {
+            Some(invalid_key(key))
+        } else {
+            None
         };
-        match key.as_str() {
-            "hooks" => grant(GrantKind::RunsCommand, format!("{key}: {}", located.value)),
-            "allowed-tools" => {
-                for tool in tools_that_widen(&located.value) {
-                    grant(GrantKind::WidensPermissions, tool);
-                }
-            }
-            harmless if rules.harmless.contains(&harmless) => {}
-            _ => {
-                findings.push(unknown_field(meta, key, located));
-                grant(GrantKind::UnknownField, format!("{key}: {}", located.value));
-            }
+        let place = |found: Diagnostic| {
+            let found = found.with_resource(meta.id.clone());
+            found.at(located.key_location.clone())
+        };
+        if let Some(error) = error {
+            findings.push(place(error));
+            continue;
         }
+        let granted = if has(rules.sensitive) {
+            sensitive_field(key, &located.value)
+        } else if has(rules.harmless) {
+            Vec::new()
+        } else {
+            findings.push(place(unknown_field(key)));
+            vec![(GrantKind::UnknownField, whole(key, &located.value))]
+        };
+        grants.extend(granted.into_iter().map(|(kind, detail)| Grant {
+            kind,
+            detail,
+            location: located.location.clone(),
+        }));
         fields.push((key.clone(), located.value.clone()));
     }
     (fields, grants)
+}
+
+/// Fields ready to be written after the ones of the pack.
+pub(crate) fn borrowed(fields: &[(String, Value)]) -> impl Iterator<Item = (&str, Value)> {
+    let fields = fields.iter();
+    fields.map(|(key, value)| (key.as_str(), value.clone()))
+}
+
+fn whole(key: &str, value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("{key}: {text}"),
+        other => format!("{key}: {other}"),
+    }
+}
+
+fn sensitive_field(key: &str, value: &Value) -> Vec<(GrantKind, String)> {
+    let widens = |detail| (GrantKind::WidensPermissions, detail);
+    match key {
+        "hooks" => vec![(GrantKind::RunsCommand, whole(key, value))],
+        "allowed-tools" => tools_that_widen(value).into_iter().map(widens).collect(),
+        "permissionMode"
+            if value
+                .as_str()
+                .is_some_and(|mode| HARMLESS_MODES.contains(&mode)) =>
+        {
+            Vec::new()
+        }
+        _ => vec![widens(whole(key, value))],
+    }
 }
 
 /// Whether a key can be written in a frontmatter without changing its structure.
@@ -90,34 +169,39 @@ fn is_field_name(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(is_part) && !key.contains("--")
 }
 
-fn invalid_key(meta: &Meta, key: &str, located: &LocatedValue) -> Diagnostic {
+fn invalid_key(key: &str) -> Diagnostic {
     Diagnostic::error(
         INVALID_KEY,
         format!("`{key}` no puede ser un campo de Claude Code"),
         "usa solo letras, números, guiones y guiones bajos",
     )
-    .with_resource(meta.id.clone())
-    .at(located.key_location.clone())
 }
 
-fn typed_field(meta: &Meta, key: &str, located: &LocatedValue) -> Diagnostic {
+fn typed_field(key: &str) -> Diagnostic {
     Diagnostic::error(
         TYPED_FIELD,
         format!("`{key}` no puede ir en `extensions.claude`"),
         "usa el campo propio del pack; está en la documentación del formato",
     )
-    .with_resource(meta.id.clone())
-    .at(located.key_location.clone())
 }
 
-fn unknown_field(meta: &Meta, key: &str, located: &LocatedValue) -> Diagnostic {
+fn unsupported_field(key: &str, meta: &Meta) -> Diagnostic {
+    Diagnostic::error(
+        UNSUPPORTED_FIELD,
+        format!(
+            "Claude Code no lee `{key}` en un recurso de tipo `{}`",
+            meta.id.kind.as_str()
+        ),
+        "quítalo, o convierte el recurso en una skill",
+    )
+}
+
+fn unknown_field(key: &str) -> Diagnostic {
     Diagnostic::warning(
         UNKNOWN_EXTENSION,
-        format!("Hydor no conoce el campo `{key}` de Claude Code"),
+        format!("Hydor no conoce el campo `{key}` de Claude Code en este tipo de recurso"),
         "comprueba que está bien escrito; por si amplía permisos, habrá que aprobarlo",
     )
-    .with_resource(meta.id.clone())
-    .at(located.key_location.clone())
 }
 
 /// Tools that the agent could use without asking, except the ones that only read.
@@ -172,6 +256,7 @@ fn split_tools(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use hydor_core::diagnostic::{Location, Severity};
+    use hydor_core::document::LocatedValue;
     use hydor_core::id::{Name, ResourceId, ResourceKind};
     use serde_json::json;
     use std::collections::BTreeMap;

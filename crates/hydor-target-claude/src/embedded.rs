@@ -1,14 +1,35 @@
 //! Commands that Claude Code runs when it loads a skill or a command.
 
+use std::collections::BTreeSet;
+
+use hydor_core::diagnostic::Location;
+use hydor_core::target::{Grant, GrantKind};
+
+/// What the commands of a text grant. A repeated command counts once.
+pub(crate) fn grants(body: &str, start: &Location) -> Vec<Grant> {
+    let mut seen = BTreeSet::new();
+    let commands = commands(body).into_iter();
+    let commands = commands.filter(|found| seen.insert(found.command.clone()));
+    let grants = commands.map(|found| Grant {
+        kind: GrantKind::RunsCommand,
+        detail: found.command,
+        location: Location {
+            line: start.line.saturating_add(found.line),
+            ..start.clone()
+        },
+    });
+    grants.collect()
+}
+
 /// Command found in a text, with its line starting at 0.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Embedded {
-    pub(crate) line: u32,
-    pub(crate) command: String,
+struct Embedded {
+    line: u32,
+    command: String,
 }
 
 /// Finds every command that Claude Code would run. When in doubt it finds one more, never one less.
-pub(crate) fn commands(body: &str) -> Vec<Embedded> {
+fn commands(body: &str) -> Vec<Embedded> {
     let mut found = Vec::new();
     let mut position = 0;
     let mut line = 0;

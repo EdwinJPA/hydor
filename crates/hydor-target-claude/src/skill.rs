@@ -3,7 +3,7 @@
 use hydor_core::diagnostic::{Findings, Location};
 use hydor_core::id::RelPath;
 use hydor_core::ir::Skill;
-use hydor_core::target::{Artifact, Grant, GrantKind, Visibility};
+use hydor_core::target::{Artifact, Grant, Visibility};
 use serde_json::Value;
 
 use crate::{embedded, extensions, frontmatter};
@@ -22,20 +22,8 @@ pub(crate) fn render(skill: &Skill, findings: &mut Findings) -> (Vec<Artifact>, 
     if !skill.invocation.by_model {
         fields.push(("disable-model-invocation", true.into()));
     }
-    let extensions = extensions.iter();
-    fields.extend(extensions.map(|(key, value)| (key.as_str(), value.clone())));
-    grants.extend(
-        embedded::commands(&skill.body)
-            .into_iter()
-            .map(|found| Grant {
-                kind: GrantKind::RunsCommand,
-                detail: found.command,
-                location: Location {
-                    line: skill.body_location.line.saturating_add(found.line),
-                    ..skill.body_location.clone()
-                },
-            }),
-    );
+    fields.extend(extensions::borrowed(&extensions));
+    grants.extend(embedded::grants(&skill.body, &skill.body_location));
 
     let folder = RelPath::fixed(".claude/skills").join(&meta.id.name.to_path());
     let artifact = |path: &RelPath, file: String, bytes| Artifact {
@@ -62,6 +50,7 @@ mod tests {
     use super::*;
     use hydor_core::id::Name;
     use hydor_core::pack::{PackTree, parse_pack};
+    use hydor_core::target::GrantKind;
 
     fn skill(frontmatter: &str, body: &str) -> Skill {
         let text = format!("---\ndescription: \"x: y\"\n{frontmatter}---\n{body}");

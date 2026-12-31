@@ -49,10 +49,13 @@ state.invalid
 state.unsupported_version
 target.claude.invalid_key
 target.claude.invalid_option
+target.claude.name_collision
 target.claude.needs_trust
+target.claude.skill_not_preloadable
 target.claude.typed_field_in_extensions
 target.claude.unknown_extension_field
 target.claude.unknown_option
+target.claude.unsupported_field
 target.destination_collision
 validate.ambiguous_ref
 validate.duplicate_name
