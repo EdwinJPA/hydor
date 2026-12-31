@@ -418,9 +418,11 @@ fn settings_edited_after_plan_are_preserved() {
 #[test]
 fn a_failure_keeps_what_was_registered_in_settings() {
     let project = Project::new();
-    let entry = ("out/s.json#/hooks/Stop", "uno");
-    project.sync(&[("out/a", "uno"), entry]).unwrap();
-    let after = [("out/a", "dos"), ("out/s.json#/hooks/Stop", "dos")];
+    let (entry, key) = ("out/s.json#/hooks/Stop", "out/s.json#/keys/a");
+    project
+        .sync(&[("out/a", "uno"), (entry, "uno"), (key, "uno")])
+        .unwrap();
+    let after = [("out/a", "dos"), (entry, "dos"), (key, "dos")];
     let prepared = project.prepare(&after);
     let mut left = 2;
     let result = project.apply(&prepared, &mut || {
@@ -433,13 +435,12 @@ fn a_failure_keeps_what_was_registered_in_settings() {
     });
     assert_eq!(failure(result).0.as_deref(), Some("out/s.json"));
     let state = project.state();
-    assert_eq!(state.targets["out"].json_entries.len(), 1);
-    assert_eq!(state.created.json_containers.len(), 3);
+    let target = &state.targets["out"];
+    assert_eq!((target.json_entries.len(), target.json_keys.len()), (1, 1));
+    assert_eq!(state.created.json_containers.len(), 4);
     project.sync(&after).unwrap();
-    assert_eq!(
-        project.text("out/s.json").unwrap().matches("dos").count(),
-        1
-    );
+    let text = project.text("out/s.json").unwrap();
+    assert_eq!(text.matches("dos").count(), 2);
 }
 
 #[test]

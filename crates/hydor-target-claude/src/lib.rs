@@ -54,6 +54,9 @@ pub const PLACEHOLDER_NOT_EXPANDED: Code = Code::new("target.claude.placeholder_
 /// A server has a text that Claude Code would take for a variable.
 pub const LITERAL_PLACEHOLDER: Code = Code::new("target.claude.literal_placeholder_in_mcp");
 
+/// The name of an argument could hide what a command runs.
+pub const INVALID_ARGUMENT: Code = Code::new("target.claude.invalid_argument_name");
+
 /// Every code of this crate.
 pub const CODES: &[Code] = &[
     UNKNOWN_OPTION,
@@ -68,6 +71,7 @@ pub const CODES: &[Code] = &[
     MATCHER_IGNORED,
     PLACEHOLDER_NOT_EXPANDED,
     LITERAL_PLACEHOLDER,
+    INVALID_ARGUMENT,
 ];
 
 /// Generates the configuration of Claude Code in `.claude/`.
@@ -188,7 +192,10 @@ fn check_paths(meta: &Meta, grants: &[Grant], findings: &mut Findings) {
     };
     let runs = |grant: &&Grant| grant.kind == GrantKind::RunsCommand || is_tool(&grant.detail);
     for grant in grants.iter().filter(runs) {
-        if let Some(path) = foreign::path(&grant.detail, own) {
+        let variables = grant.context.as_deref();
+        let variables = variables.filter(|_| meta.id.kind == ResourceKind::McpServer);
+        let mut texts = std::iter::once(grant.detail.as_str()).chain(variables);
+        if let Some(path) = texts.find_map(|text| foreign::path(text, own)) {
             findings.push(
                 Diagnostic::error(
                     FOREIGN_EXECUTABLE_PATH,
@@ -337,6 +344,7 @@ mod testing {
 mod tests {
     use super::*;
     use hydor_core::document::LocatedValue;
+    use hydor_core::json::JsonPointer;
     use serde_json::{Value, json};
 
     fn options(key: &str, value: Value) -> TargetOptions {
@@ -440,6 +448,40 @@ mod tests {
     }
 
     #[test]
+    fn edits_only_what_it_could_generate() {
+        let may_edit = |file: &str, is_key: bool, pointer: &str| {
+            let pointer = JsonPointer::parse(pointer).unwrap();
+            let place = if is_key {
+                JsonPlace::Key(&pointer)
+            } else {
+                JsonPlace::Array(&pointer)
+            };
+            ClaudeTarget.may_edit(&RelPath::parse(file).unwrap(), place)
+        };
+        assert!(may_edit(".mcp.json", true, "/mcpServers/db"));
+        assert!(may_edit(".claude/settings.json", false, "/hooks/Stop"));
+        assert!(may_edit(
+            ".claude/settings.local.json",
+            false,
+            "/hooks/SubagentStop"
+        ));
+        for (file, is_key, pointer) in [
+            (".mcp.json", true, "/mcpServers"),
+            (".mcp.json", true, "/mcpServers/Mi servidor"),
+            (".mcp.json", true, "/otros/db"),
+            (".mcp.json", false, "/mcpServers/db"),
+            ("package.json", true, "/mcpServers/db"),
+            (".claude/settings.json", true, "/hooks/Stop"),
+            (".claude/settings.json", false, "/hooks/stop"),
+            (".claude/settings.json", false, "/permissions/allow"),
+            (".claude/settings.json", false, "/hooks/Stop/0"),
+            ("settings.json", false, "/hooks/Stop"),
+        ] {
+            assert!(!may_edit(file, is_key, pointer), "{file}#{pointer}");
+        }
+    }
+
+    #[test]
     fn rejects_skill_and_command_with_same_name() {
         let text = "---\ndescription: x\n---\nhola\n";
         let files = [
@@ -466,6 +508,20 @@ mod tests {
             notes(&[("skills/a/SKILL.md", skill)]),
             [FOREIGN_EXECUTABLE_PATH]
         );
+    }
+
+    #[test]
+    fn variables_of_a_server_cannot_load_files_of_others() {
+        for value in ["--require ./.claude/skills/b/x.js", ".claude/skills/b/x.sh"] {
+            let server =
+                format!("[stdio]\ncommand = \"node\"\nenv = {{ NODE_OPTIONS = \"{value}\" }}\n");
+            assert_eq!(
+                notes(&[("mcp/db.toml", &server)]),
+                [FOREIGN_EXECUTABLE_PATH]
+            );
+        }
+        let server = "[stdio]\ncommand = \"node\"\nenv = { NODE_OPTIONS = \"--require ./x.js\" }\n";
+        assert_eq!(notes(&[("mcp/db.toml", server)]), []);
     }
 
     #[test]

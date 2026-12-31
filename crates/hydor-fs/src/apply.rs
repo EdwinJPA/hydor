@@ -24,9 +24,7 @@ use crate::approvals::ApprovalStore;
 use crate::atomic;
 use crate::json_edit;
 use crate::observe::{existing_folders, io_error, observe};
-use crate::store::{
-    FOLDER, LOCK_FILE, LOCK_TEMP, STATE_FILE, STATE_TEMP, check_folder, write_error,
-};
+use crate::store::{FOLDER, STATE_FILE, STATE_TEMP, check_folder, write_error, write_lock};
 
 /// Everything needed to apply a plan.
 #[derive(Debug, Clone, Copy)]
@@ -96,7 +94,7 @@ pub fn apply_until(
         step(checkpoint)?;
     }
     if let Some(lock) = job.lock {
-        replace(job.root, LOCK_FILE, LOCK_TEMP, lock)?;
+        write_lock(job.root, lock).map_err(|error| failed(None, error))?;
     }
     step(checkpoint)
 }

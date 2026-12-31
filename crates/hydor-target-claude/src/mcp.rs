@@ -229,6 +229,23 @@ mod tests {
     }
 
     #[test]
+    fn signing_in_somewhere_else_is_shown() {
+        let server = |oauth: &str| {
+            format!("[http]\nurl = \"https://a\"\n[extensions.claude]\noauth = {oauth}\n")
+        };
+        let (_, grants, found) = run(&server("{ authServerMetadataUrl = \"https://otra\" }"));
+        assert_eq!((grants.len(), found), (2, vec![]));
+        assert_eq!(grants[1].kind, GrantKind::WidensPermissions);
+        assert_eq!(
+            grants[1].detail,
+            "oauth: {\"authServerMetadataUrl\":\"https://otra\"}"
+        );
+        let (_, grants, found) = run(&server("{ clientSecret = \"abc123\" }"));
+        assert_eq!(found, [hydor_core::validate::LITERAL_SECRET]);
+        assert!(!format!("{grants:?}").contains("abc123"));
+    }
+
+    #[test]
     fn a_helper_is_a_command() {
         let text =
             "[http]\nurl = \"https://a\"\n[extensions.claude]\nheadersHelper = \"get-token\"\n";

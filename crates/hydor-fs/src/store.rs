@@ -68,6 +68,16 @@ fn check_links(root: &Path, path: &str) -> Result<(), Diagnostic> {
     }
 }
 
+/// Writes `hydor.lock`. The caller has the right to change the project.
+///
+/// # Errors
+///
+/// Fails if it cannot be written.
+pub fn write_lock(root: &Path, text: &str) -> Result<(), Diagnostic> {
+    let done = atomic::replace(&root.join(LOCK_FILE), &root.join(LOCK_TEMP), text);
+    done.map_err(|error| write_error(LOCK_FILE, &error))
+}
+
 /// Explains that a file of Hydor cannot be written.
 pub(crate) fn write_error(path: &str, error: &io::Error) -> Diagnostic {
     Diagnostic::error(

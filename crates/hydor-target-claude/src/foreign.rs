@@ -6,7 +6,8 @@
 pub(crate) fn path(command: &str, own: Option<&str>) -> Option<String> {
     let own: Vec<&str> = own.into_iter().flat_map(|own| own.split('/')).collect();
     let unquoted = command.replace(['"', '\''], "");
-    let unescaped = unquoted.replace('\\', "");
+    let joined = unquoted.replace("\\\r\n", "").replace("\\\n", "");
+    let unescaped = joined.replace(['\\', '`', '$', '^'], "");
     let texts = [command, &unquoted, &unescaped];
     let found = texts.iter().find_map(|text| find(text, &own));
     found.map(str::to_owned)
@@ -45,7 +46,7 @@ const MARKERS: &[(&str, bool)] = &[(CONFIGURATION, false), ("claude_skill_dir", 
 fn is_whole_name(text: &str, start: usize, end: usize) -> bool {
     let is_name = |character: char| character.is_alphanumeric() || "-_.".contains(character);
     let before = text[..start].chars().next_back();
-    let after = text[end..].chars().next();
+    let after = text[end..].trim_start_matches('.').chars().next();
     !before.is_some_and(is_name) && !after.is_some_and(is_name)
 }
 
@@ -140,6 +141,12 @@ mod tests {
             "bash .claude/skills/a/\"../b/run.sh\"",
             "bash .cl\"\"aude/skills/b/run.sh",
             "bash .cla\\ude/skills/b/run.sh",
+            "bash .cla\\\nude/skills/b/run.sh",
+            "bash .cl$'a'ude/skills/b/run.sh",
+            "& ./.c`laude/skills/b/run.ps1",
+            "& ./.claude./skills/b/run.ps1",
+            "& .claude/skills./b/run.ps1",
+            "type .c^laude/skills/b/run",
         ] {
             assert!(path(command, OWN).is_some(), "{command}");
         }

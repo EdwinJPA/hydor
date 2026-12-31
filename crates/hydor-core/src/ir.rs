@@ -27,7 +27,7 @@ pub struct Ir {
 
 impl Ir {
     /// Shared fields of every resource.
-    pub fn metas(&self) -> impl Iterator<Item = &Meta> {
+    pub fn metas(&self) -> impl Iterator<Item = &Meta> + Clone {
         let rules = self.rules.iter().map(|rule| &rule.meta);
         let skills = self.skills.iter().map(|skill| &skill.meta);
         let agents = self.agents.iter().map(|agent| &agent.meta);

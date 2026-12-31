@@ -19,7 +19,11 @@ pub(crate) fn render(command: &Command, findings: &mut Findings) -> (Artifact, V
         fields.push(("argument-hint", hint.as_str().into()));
     }
     fields.extend(extensions::borrowed(&extensions));
-    grants.extend(embedded::grants(&command.body, &command.body_location));
+    grants.extend(embedded::grants(
+        &command.body,
+        &command.body_location,
+        extensions::value(&extensions, "shell"),
+    ));
     let artifact = file::single(meta, ".claude/commands", &fields, &command.body);
     (artifact, grants)
 }

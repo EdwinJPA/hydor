@@ -4,16 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hydor_core::diagnostic::Location;
 use hydor_core::target::{Grant, GrantKind};
+use serde_json::Value;
+
+use crate::extensions::shown_shell;
 
 /// What the commands of a text grant. A repeated command counts once.
-pub(crate) fn grants(body: &str, start: &Location) -> Vec<Grant> {
+pub(crate) fn grants(body: &str, start: &Location, shell: Option<&Value>) -> Vec<Grant> {
+    let context = shell.map(|shell| match shell {
+        Value::String(shell) => shown_shell(Some(shell)),
+        other => format!("shell {other}"),
+    });
     let mut seen = BTreeSet::new();
     let commands = commands(body).into_iter();
     let commands = commands.filter(|found| seen.insert(found.command.clone()));
     let grants = commands.map(|found| Grant {
         kind: GrantKind::RunsCommand,
         detail: found.command,
-        context: None,
+        context: context.clone(),
         location: Location {
             line: start.line.saturating_add(found.line),
             ..start.clone()
@@ -151,6 +158,20 @@ mod tests {
     }
 
     #[test]
+    fn says_which_shell_runs_it() {
+        let context = |shell: Option<Value>| {
+            let found = grants("!`ls`", &Location::start("a"), shell.as_ref());
+            found.into_iter().next().unwrap().context
+        };
+        assert_eq!(context(None), None);
+        assert_eq!(
+            context(Some("powershell".into())).as_deref(),
+            Some("shell powershell")
+        );
+        assert_eq!(context(Some(1.into())).as_deref(), Some("shell 1"));
+    }
+
+    #[test]
     fn a_command_cannot_hide_the_next_one() {
         assert_eq!(granted("(!`uno !`dos`"), ["uno !", "dos"]);
         assert_eq!(granted("(!`uno\n\n!`dos`"), ["uno\n\n!", "dos"]);
@@ -158,7 +179,7 @@ mod tests {
     }
 
     fn granted(body: &str) -> Vec<String> {
-        let grants = grants(body, &Location::start("a")).into_iter();
+        let grants = grants(body, &Location::start("a"), None).into_iter();
         grants.map(|grant| grant.detail).collect()
     }
 
@@ -179,7 +200,7 @@ mod tests {
         assert_eq!(granted("Vale $5 y `ls` con $HOME"), Vec::<String>::new());
         assert_eq!(granted("!`ls $ARGUMENTS`"), ["ls $ARGUMENTS"]);
         assert_eq!(
-            grants("a\nb $1!`ls`", &Location::start("a"))[0]
+            grants("a\nb $1!`ls`", &Location::start("a"), None)[0]
                 .location
                 .line,
             2

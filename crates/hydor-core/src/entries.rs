@@ -116,10 +116,7 @@ fn pair(
         find(index, &|record| record.resource == *one.resource);
     }
     for (index, value) in values.iter().enumerate() {
-        find(index, &|record| {
-            let is_wanted = wanted.iter().any(|one| *one.resource == record.resource);
-            record.hash == *value && !is_wanted
-        });
+        find(index, &|record| record.hash == *value);
     }
     pairs
 }

@@ -103,11 +103,22 @@ pub(crate) fn apply_edits(
                     .append(input(value));
             }
             Change::Replace(entry, value) => replace(entry, input(value)),
-            Change::Remove(entry) => entry.remove(),
+            Change::Remove(entry) => {
+                if has_comment_behind(&entry) {
+                    replace(entry, CstInputValue::String(MARK.to_owned()));
+                } else {
+                    entry.remove();
+                }
+            }
             Change::Set(pointer, value) => document.set(pointer, input(value), &mut containers),
             Change::Unset(pointer) => {
                 if let Some(property) = document.property(pointer)? {
-                    property.remove();
+                    let node = CstNode::from(property.clone());
+                    if has_comment_behind(&node) {
+                        drop(property.replace_with(MARK, CstInputValue::Null));
+                    } else {
+                        property.remove();
+                    }
                 }
             }
         }
@@ -118,9 +129,43 @@ pub(crate) fn apply_edits(
         }
     }
     Ok(Edited {
-        text: document.into_text(),
+        text: document.into_text().map(cut_marks),
         containers,
     })
+}
+
+/// Whether a comment follows on the same line.
+fn has_comment_behind(node: &CstNode) -> bool {
+    let mut next = node.next_siblings().skip_while(CstNode::is_whitespace);
+    next.next().is_some_and(|next| next.is_comment())
+}
+
+/// Name of what goes away from the text afterwards, because the editor would also remove the comment
+/// that the user wrote behind it.
+const MARK: &str = "\u{1}hydor";
+
+/// Removes what has the mark, with its comma and the space before it.
+fn cut_marks(mut text: String) -> String {
+    let mark = Value::from(MARK).to_string();
+    while let Some(start) = text.find(&mark) {
+        let after_name = start + mark.len();
+        let value = text[after_name..].trim_start().strip_prefix(':');
+        let end = match value {
+            Some(value) => text.len() - value.trim_start()["null".len()..].len(),
+            None => after_name,
+        };
+        let before = text[..start].trim_end();
+        let (from, to) = if before.ends_with(',') {
+            (before.len() - 1, end)
+        } else {
+            let after = text[end..].trim_start();
+            let has_comma = after.starts_with(',');
+            let to = text.len() - after.len() + usize::from(has_comma);
+            (start, if has_comma { to } else { end })
+        };
+        text.replace_range(from..to, "");
+    }
+    text
 }
 
 enum Change<'a> {
@@ -511,6 +556,45 @@ mod tests {
             "{text}"
         );
         assert_eq!(key_round_trip(None).1, None);
+    }
+
+    #[test]
+    fn comments_behind_the_last_one_survive() {
+        for original in [
+            "{\"mcpServers\": {\"github\": {} /* del equipo */ }}",
+            "{\n  \"mcpServers\": {\n    \"github\": {} // del equipo\n  }\n}\n",
+            "{\n  \"mcpServers\": { \"github\": {} /* del equipo */ }\n}\n",
+            "{\n  \"mcpServers\": { /* del equipo */ }\n}\n",
+        ] {
+            let (_, after) = key_round_trip(Some(original));
+            let after = after.unwrap();
+            assert_eq!(after.matches("del equipo").count(), 1, "{after}");
+            assert!(
+                !after.contains("hydor") && !after.contains("dos"),
+                "{after}"
+            );
+            assert!(
+                read(
+                    &after,
+                    [JsonPlace::Key(&JsonPointer::new(["mcpServers", "github"]))]
+                )
+                .is_ok(),
+                "{after}"
+            );
+        }
+        for original in [
+            "{\"hooks\": {\"Stop\": [{} /* mío */ ]}}",
+            "{\"hooks\": {\"Stop\": [ /* mío */ ]}}",
+            "{\n  \"hooks\": {\n    \"Stop\": [ {} /* mío */ ]\n  }\n}\n",
+        ] {
+            let after = round_trip(Some(original)).1.unwrap();
+            assert_eq!(after.matches("mío").count(), 1, "{after}");
+            assert!(
+                !after.contains("hydor") && !after.contains("dos"),
+                "{after}"
+            );
+            assert!(read(&after, [JsonPlace::Array(&stop())]).is_ok(), "{after}");
+        }
     }
 
     #[test]

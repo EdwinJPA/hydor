@@ -159,12 +159,18 @@ pub(crate) fn render(
         entry.insert("matcher".to_owned(), matcher.as_str().into());
     }
     entry.insert("hooks".to_owned(), json!([handler]));
+    let when = extensions::moment(&event, hook.matcher.as_deref());
     grants.insert(
         0,
         Grant {
             kind: GrantKind::RunsCommand,
             detail: shown,
-            context: Some(extensions::moment(&event, hook.matcher.as_deref(), shell)),
+            context: Some(match &hook.run {
+                HookRun::Shell { .. } => {
+                    format!("{when}, {}", extensions::shown_shell(shell))
+                }
+                HookRun::Exec { .. } => when,
+            }),
             location: hook.location.clone(),
         },
     );
@@ -252,7 +258,10 @@ mod tests {
                     [run]\nshell = \"bash\"\ncommand = \"cargo fmt --all\"\n";
         let (array, value, grants) = entry(text);
         let context = grants[0].context.as_deref();
-        assert_eq!(context, Some("PostToolUse (Edit|Write), bash"));
+        assert_eq!(
+            context,
+            Some("evento PostToolUse, matcher Edit|Write, shell bash")
+        );
         assert_eq!(array, "/hooks/PostToolUse");
         let handler = json!({
             "type": "command", "command": "cargo fmt --all", "shell": "bash", "timeout": 60

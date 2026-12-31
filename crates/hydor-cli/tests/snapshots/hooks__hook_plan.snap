@@ -9,7 +9,7 @@ Necesitan tu aprobación
   p:hook/fmt  pide permiso por primera vez
     ejecuta  (../pack/hooks/fmt.toml:3)
       cuándo:
-      │ PostToolUse (Edit)
+      │ evento PostToolUse, matcher Edit, shell por defecto
       qué:
       │ cargo fmt
 

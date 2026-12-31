@@ -5,7 +5,8 @@ use hydor_core::ir::Meta;
 use hydor_core::target::{Grant, GrantKind};
 use serde_json::Value;
 
-use crate::{INVALID_KEY, TYPED_FIELD, UNKNOWN_EXTENSION, UNSUPPORTED_FIELD};
+use crate::{INVALID_ARGUMENT, INVALID_KEY, TYPED_FIELD, UNKNOWN_EXTENSION, UNSUPPORTED_FIELD};
+use hydor_core::validate::LITERAL_SECRET;
 
 /// Fields that a kind of resource accepts in `extensions.claude`.
 pub(crate) struct Rules {
@@ -113,8 +114,8 @@ pub(crate) const HOOK: Rules = Rules {
 pub(crate) const MCP: Rules = Rules {
     typed: &["type", "command", "args", "env", "url", "headers"],
     unsupported: &[],
-    harmless: &["alwaysLoad", "oauth", "timeout"],
-    sensitive: &["headersHelper"],
+    harmless: &["alwaysLoad", "timeout"],
+    sensitive: &["headersHelper", "oauth"],
 };
 
 /// Rules of a rule: Claude Code only reads its paths.
@@ -155,6 +156,11 @@ pub(crate) fn read(
             let found = found.with_resource(meta.id.clone());
             found.at(located.key_location.clone())
         };
+        let error = error.or_else(|| match key.as_str() {
+            "arguments" => invalid_argument(&located.value),
+            "oauth" if located.value.get("clientSecret").is_some() => Some(client_secret()),
+            _ => None,
+        });
         if let Some(error) = error {
             findings.push(place(error));
             continue;
@@ -186,6 +192,12 @@ pub(crate) fn read(
         fields.push((key.clone(), located.value.clone()));
     }
     (fields, grants)
+}
+
+/// Value of a field.
+pub(crate) fn value<'a>(fields: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    let mut fields = fields.iter();
+    fields.find(|(name, _)| name == key).map(|(_, value)| value)
 }
 
 /// Fields ready to be written after the ones of the pack.
@@ -250,6 +262,34 @@ fn unsupported_field(key: &str, meta: &Meta) -> Diagnostic {
     )
 }
 
+/// Checks the names that Claude Code replaces in the text of a skill or a command. One with other
+/// characters could keep Hydor from seeing a command next to it.
+fn invalid_argument(value: &Value) -> Option<Diagnostic> {
+    let is_part = |character: char| character.is_alphanumeric() || "_-".contains(character);
+    let is_name = |name: &str| !name.is_empty() && name.chars().all(is_part);
+    let is_valid = match value {
+        Value::String(names) => names.split_whitespace().all(is_name),
+        Value::Array(names) => names.iter().all(|name| name.as_str().is_some_and(is_name)),
+        _ => false,
+    };
+    (!is_valid).then(|| {
+        Diagnostic::error(
+            INVALID_ARGUMENT,
+            "`arguments` tiene un nombre que no es válido",
+            "usa solo letras, números, guiones y guiones bajos",
+        )
+    })
+}
+
+fn client_secret() -> Diagnostic {
+    Diagnostic::error(
+        LITERAL_SECRET,
+        "el secreto de `oauth` no puede ir en un pack: acabaría en `.mcp.json`",
+        "que cada persona lo guarde con `claude mcp add --client-secret`; si llegó a un repositorio, cámbialo",
+    )
+    .hiding_source()
+}
+
 fn unknown_field(key: &str) -> Diagnostic {
     Diagnostic::warning(
         UNKNOWN_EXTENSION,
@@ -273,7 +313,7 @@ fn hook_commands(value: &Value) -> Vec<(String, Option<String>)> {
                         Value::String(text) => text.clone(),
                         other => other.to_string(),
                     });
-                    let when = moment(event, matcher.as_deref(), None);
+                    let when = moment(event, matcher.as_deref());
                     let handlers = handlers.iter();
                     commands.extend(handlers.map(|one| (hook_command(one), Some(when.clone()))));
                 }
@@ -287,11 +327,26 @@ fn hook_commands(value: &Value) -> Vec<(String, Option<String>)> {
     commands
 }
 
-/// When a hook runs, for people.
-pub(crate) fn moment(event: &str, matcher: Option<&str>, shell: Option<&str>) -> String {
-    let matcher = matcher.map_or_else(String::new, |matcher| format!(" ({matcher})"));
-    let shell = shell.map_or_else(String::new, |shell| format!(", {shell}"));
-    format!("{event}{matcher}{shell}")
+/// When a hook runs, for people. What a pack writes goes between quotes unless it is a plain list of
+/// tools, so that it cannot pass for the rest.
+pub(crate) fn moment(event: &str, matcher: Option<&str>) -> String {
+    let is_plain = |character: char| character.is_alphanumeric() || "_|*".contains(character);
+    let shown = |text: &str| match text.chars().all(is_plain) {
+        true => text.to_owned(),
+        false => Value::from(text).to_string(),
+    };
+    let matcher = matcher.map_or_else(String::new, |matcher| {
+        format!(", matcher {}", shown(matcher))
+    });
+    format!("evento {}{matcher}", shown(event))
+}
+
+/// Shell of a command, for people.
+pub(crate) fn shown_shell(shell: Option<&str>) -> String {
+    match shell {
+        Some(shell) => format!("shell {}", shown_word(shell)),
+        None => "shell por defecto".to_owned(),
+    }
 }
 
 /// Word of a command, between quotes if it would look like none or several.
@@ -350,9 +405,11 @@ fn only_reads(tool: &str) -> bool {
 
 /// Whether a pattern of paths is relative and never goes up.
 fn stays_in_project(pattern: &str) -> bool {
-    let mut parts = pattern.split(['/', ',', '{', '}']);
-    let goes_up = parts.any(|part| part == "..");
-    !goes_up && !pattern.starts_with('/') && !pattern.contains(['(', ')', '~', '$', ':', '\\'])
+    let is_dots = |part: &str| !part.is_empty() && part.chars().all(|character| character == '.');
+    let mut choices = pattern.split(['{', ',', '}']).skip(1);
+    let goes_up = pattern.contains("..") || choices.any(is_dots);
+    let is_other = |character: char| character.is_whitespace() || "()~$:%\\".contains(character);
+    !goes_up && !pattern.starts_with('/') && !pattern.contains(is_other)
 }
 
 /// Splits by commas and spaces outside parentheses.
@@ -513,6 +570,23 @@ mod tests {
     }
 
     #[test]
+    fn argument_names_cannot_hide_commands() {
+        for names in [json!("tema otro_1 a-b"), json!(["tema", "ñ"])] {
+            assert_eq!(run(&[("arguments", names.clone())]).2, [], "{names}");
+        }
+        for names in [
+            json!(["a.b"]),
+            json!("a+b"),
+            json!(["a", "b c"]),
+            json!([1]),
+            json!({}),
+        ] {
+            let found = run(&[("arguments", names.clone())]).2;
+            assert_eq!(found[0].code, INVALID_ARGUMENT, "{names}");
+        }
+    }
+
+    #[test]
     fn using_another_agent_needs_trust() {
         for agent in ["Explore", "Plan"] {
             assert_eq!(run(&[("agent", json!(agent))]).1, []);
@@ -533,12 +607,15 @@ mod tests {
             "Read(a/../../b)",
             "Read(C:/x)",
             "Read($HOME/x)",
+            "Read(.{.,}/x)",
+            "Read(%USERPROFILE%/x)",
+            "Read(a, ../b)",
             "Read(a\\\\b)",
         ] {
             let grants = run(&[("allowed-tools", json!([tool]))]).1;
             assert_eq!(grants, [(GrantKind::WidensPermissions, tool.to_owned())]);
         }
-        for tool in ["Read(./src/**)", "Glob(*.{ts,tsx})", "Read(a..b/x)"] {
+        for tool in ["Read(./src/**)", "Glob(*.{ts,tsx})", "Read(a.b/x)"] {
             assert_eq!(run(&[("allowed-tools", json!([tool]))]).1, [], "{tool}");
         }
     }
@@ -565,7 +642,10 @@ mod tests {
             .into_iter()
             .map(|(_, when)| when.unwrap());
         let moments: Vec<String> = moments.collect();
-        assert_eq!(moments, ["PreToolUse (Bash)", "PreToolUse (Bash)", "Stop"]);
+        let before = "evento PreToolUse, matcher Bash";
+        assert_eq!(moments, [before, before, "evento Stop"]);
+        let tricky = moment("Stop", Some("Bash), shell bash"));
+        assert_eq!(tricky, "evento Stop, matcher \"Bash), shell bash\"");
         assert_eq!(details(&hooks), ["uno", "dos", "tres\ncuatro"]);
         for (strange, shown) in [
             (json!({}), "hooks: {}"),

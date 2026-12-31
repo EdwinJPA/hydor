@@ -204,10 +204,10 @@ fn read_settings(
 }
 
 fn read_template(text: &str, location: &Location) -> Result<Template, Diagnostic> {
-    let template = Template::parse(text).map_err(|name| {
+    let template = Template::parse(text).map_err(|_| {
         Diagnostic::error(
             UNKNOWN_PLACEHOLDER,
-            format!("`{name}` no existe"),
+            "hay un placeholder que no existe",
             "usa `${project_dir}` o `${env:VAR}`; para escribir `${` tal cual, `$${`",
         )
         .at(location.clone())
@@ -442,6 +442,8 @@ mod tests {
             "[stdio]\ncommand = \"a\"\nenv = { A = \"abc123\", B = \"${x}\" }\n",
             "[stdio]\ncommand = \"a\"\nenv = { A = \"abc123\" oops }\n",
             "nada = \"abc123\"\n[stdio]\ncommand = \"a\"\n",
+            "[stdio]\ncommand = \"a\"\nenv = { A = \"x${abc123\" }\n",
+            "[stdio]\ncommand = \"a\"\nargs = [\"${abc123}\"]\n",
         ] {
             for error in parse(&[("mcp/db.toml", text)]).unwrap_err().into_vec() {
                 assert!(error.hides_source, "{error:?}");

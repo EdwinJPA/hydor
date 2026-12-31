@@ -75,8 +75,7 @@ fn plan_shows_the_entry() {
     );
     let after: Value = serde_json::from_str(operation["after"].as_str().unwrap()).unwrap();
     assert_eq!(after["matcher"], "Edit");
-    let grant =
-        json!({"kind": "runs_command", "detail": "cargo fmt", "context": "PostToolUse (Edit)"});
+    let grant = json!({"kind": "runs_command", "detail": "cargo fmt", "context": "evento PostToolUse, matcher Edit, shell por defecto"});
     assert_eq!(change["trust"]["grants"], json!([grant]));
 }
 

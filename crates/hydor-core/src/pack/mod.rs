@@ -105,6 +105,11 @@ pub const INVALID_ENV_NAME: Code = Code::new("pack.invalid_env_name");
 /// A placeholder exists, but not in that field.
 pub const UNSUPPORTED_PLACEHOLDER: Code = Code::new("pack.unsupported_placeholder");
 
+/// A pack contains a git submodule.
+pub const SUBMODULE: Code = Code::new("pack.submodule");
+/// A pack contains a file that Git LFS keeps somewhere else.
+pub const LFS_POINTER: Code = Code::new("pack.lfs_pointer");
+
 /// Every code of this module.
 pub const CODES: &[Code] = &[
     MISSING_MANIFEST,
@@ -135,6 +140,8 @@ pub const CODES: &[Code] = &[
     INVALID_URL,
     INVALID_ENV_NAME,
     UNSUPPORTED_PLACEHOLDER,
+    SUBMODULE,
+    LFS_POINTER,
 ];
 
 /// Files of a pack, normalized so that every machine sees the same bytes.
@@ -196,17 +203,6 @@ impl PackTree {
             let bytes = normalize(&path, bytes);
             normalized.insert(path, bytes);
         }
-        for folder in normalized.keys().filter_map(repository) {
-            let has = |name: &str| {
-                let start = format!("{folder}/{name}/");
-                normalized
-                    .keys()
-                    .any(|path| path.as_str().starts_with(&start))
-            };
-            if has("objects") && has("refs") {
-                findings.push(reserved_name(&label, folder, "repositorio git"));
-            }
-        }
         let tree = Self {
             label,
             files: normalized,
@@ -221,6 +217,13 @@ impl PackTree {
         let path = file.strip_prefix(&self.label)?.strip_prefix('/')?;
         let bytes = self.files.get(&RelPath::parse(path).ok()?)?;
         std::str::from_utf8(bytes).ok()
+    }
+
+    /// Its files, normalized and sorted by path.
+    pub fn files(&self) -> impl Iterator<Item = (&RelPath, &[u8])> {
+        self.files
+            .iter()
+            .map(|(path, bytes)| (path, bytes.as_slice()))
     }
 
     /// Bytes of all its files.
@@ -306,12 +309,15 @@ pub fn is_reserved(path: &str) -> bool {
 /// temporary files of Hydor.
 const RESERVED_STARTS: &[&str] = &[".agents", ".claude", ".hydor"];
 
-/// Folder that would be a git repository if it also had objects and references. Its configuration
-/// can run commands as soon as somebody uses git there.
-fn repository(path: &RelPath) -> Option<&str> {
-    let (folder, name) = path.as_str().rsplit_once('/')?;
-    name.eq_ignore_ascii_case("HEAD").then_some(folder)
-}
+/// Files that belong to the user, and the one that every git repository has: its configuration can
+/// run commands as soon as somebody uses git in that folder.
+const RESERVED_FILES: &[&str] = &[
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    ".mcp.json",
+    "HEAD",
+];
 
 fn reserved_component(path: &RelPath) -> Option<&str> {
     let is_inside = |component: &&str| {
@@ -321,7 +327,7 @@ fn reserved_component(path: &RelPath) -> Option<&str> {
         })
     };
     let is_file = |component: &&str| {
-        ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"]
+        RESERVED_FILES
             .iter()
             .any(|name| component.eq_ignore_ascii_case(name))
     };
@@ -781,13 +787,11 @@ mod tests {
                 .map(|path| (RelPath::parse(path).unwrap(), Vec::new()));
             PackTree::new("p", files)
         };
-        for root in ["skills/a", "skills/a/docs"] {
-            let files = ["HEAD", "objects/x", "refs/x"].map(|file| format!("{root}/{file}"));
-            let files: Vec<&str> = files.iter().map(String::as_str).collect();
-            let errors = tree(&files).unwrap_err();
-            assert_eq!(errors.as_slice()[0].code, RESERVED_NAME);
-            assert!(tree(&files[..2]).is_ok());
+        for file in ["skills/a/HEAD", "skills/a/docs/head"] {
+            let errors = tree(&[file, "skills/a/config"]).unwrap_err();
+            assert_eq!(errors.as_slice()[0].code, RESERVED_NAME, "{file}");
         }
+        assert!(tree(&["skills/a/HEAD.md", "skills/a/objects/x"]).is_ok());
         assert!(tree(&["skills/a/.gitignore", "skills/a/.github/x"]).is_ok());
     }
 

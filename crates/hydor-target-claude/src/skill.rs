@@ -23,7 +23,11 @@ pub(crate) fn render(skill: &Skill, findings: &mut Findings) -> (Vec<Artifact>, 
         fields.push(("disable-model-invocation", true.into()));
     }
     fields.extend(extensions::borrowed(&extensions));
-    grants.extend(embedded::grants(&skill.body, &skill.body_location));
+    grants.extend(embedded::grants(
+        &skill.body,
+        &skill.body_location,
+        extensions::value(&extensions, "shell"),
+    ));
 
     let folder = RelPath::fixed(".claude/skills").join(&meta.id.name.to_path());
     let artifact = |path: &RelPath, file: String, bytes| Artifact {

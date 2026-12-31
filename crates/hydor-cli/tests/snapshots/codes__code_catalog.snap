@@ -41,6 +41,7 @@ pack.invalid_toml
 pack.invalid_transport
 pack.invalid_url
 pack.invalid_value
+pack.lfs_pointer
 pack.limit_exceeded
 pack.missing_asset
 pack.missing_field
@@ -49,6 +50,7 @@ pack.missing_skill_file
 pack.name_mismatch
 pack.not_utf8
 pack.reserved_name
+pack.submodule
 pack.symlink
 pack.unexpected_file
 pack.unknown_event
@@ -62,6 +64,7 @@ state.foreign_destination
 state.invalid
 state.unsupported_version
 target.claude.foreign_executable_path
+target.claude.invalid_argument_name
 target.claude.invalid_key
 target.claude.invalid_option
 target.claude.literal_placeholder_in_mcp
