@@ -2,6 +2,7 @@
 
 use std::io;
 
+use hydor_core::blocks::{BlockEdit, hash_of};
 use hydor_core::diagnostic::{Diagnostic, Severity};
 use hydor_core::id::{ResourceId, is_invisible};
 use hydor_core::json::JsonEdit;
@@ -53,6 +54,14 @@ pub(crate) struct PlanView {
     lock_changed: bool,
     summary: Summary,
     targets: Vec<TargetView>,
+    blocks: Vec<BlockView>,
+}
+
+#[derive(Serialize)]
+struct BlockView {
+    action: &'static str,
+    path: &'static str,
+    lines: Vec<String>,
 }
 
 #[derive(Serialize, Default)]
@@ -117,6 +126,7 @@ struct DiffView {
 pub(crate) struct CleanView {
     removed: Vec<OperationView>,
     kept: Vec<KeptView>,
+    blocks: Vec<BlockView>,
 }
 
 #[derive(Serialize)]
@@ -230,7 +240,10 @@ pub(crate) fn plan(report: &plan::Report) -> PlanView {
 }
 
 fn plan_view(project: &Project, replaced: Option<&Replaced>) -> PlanView {
-    let mut summary = Summary::default();
+    let mut summary = Summary {
+        blocked: project.plan.blocks.blockers.len(),
+        ..Summary::default()
+    };
     for plan in &project.plan.targets {
         summary.blocked += plan.blockers.len();
         for change in &plan.changes {
@@ -252,6 +265,32 @@ fn plan_view(project: &Project, replaced: Option<&Replaced>) -> PlanView {
         targets: targets
             .map(|plan| target_view(plan, project, replaced))
             .collect(),
+        blocks: block_views(&project.plan),
+    }
+}
+
+fn block_views(plan: &Plan) -> Vec<BlockView> {
+    let edits = plan.blocks.edits.iter().map(|edit| BlockView {
+        action: block_action(edit),
+        path: edit.block.file.as_str(),
+        lines: edit.block.lines.iter().cloned().collect(),
+    });
+    edits.collect()
+}
+
+/// What happens to a block.
+pub(super) fn block_action(edit: &BlockEdit) -> &'static str {
+    if edit.after.record.is_none() {
+        "delete"
+    } else if edit
+        .before
+        .as_deref()
+        .and_then(|text| hash_of(text, &edit.block.id))
+        .is_none()
+    {
+        "create"
+    } else {
+        "update"
     }
 }
 
@@ -360,6 +399,7 @@ pub(crate) fn clean(plan: &Plan) -> CleanView {
             .map(|operation| operation_view(operation, None))
             .collect(),
         kept: kept.collect(),
+        blocks: block_views(plan),
     }
 }
 

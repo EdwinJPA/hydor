@@ -7,6 +7,7 @@ use std::fmt;
 
 use serde_json::Value;
 
+use crate::blocks::{BlockFile, BlockPlan};
 use crate::diagnostic::{Code, Diagnostic, Location};
 use crate::entries::{self, Decision, Wanted, decide};
 use crate::id::{ContentHash, FieldHasher, InvalidText, RelPath, ResourceId, TargetId};
@@ -64,7 +65,8 @@ impl Destination {
     /// Fails if the file or the position are not valid.
     pub fn parse(text: &str) -> Result<Self, InvalidText> {
         let parts = text.split_once('#');
-        let parts = parts.filter(|(file, _)| file.ends_with(".json"));
+        let parts =
+            parts.filter(|(file, pointer)| file.ends_with(".json") && pointer.starts_with('/'));
         let (file, pointer) = match parts {
             Some((file, pointer)) => (file, Some(JsonPointer::parse(pointer)?)),
             None => (text, None),
@@ -101,6 +103,8 @@ pub struct Observed {
     pub files: BTreeMap<RelPath, Observation>,
     /// Content of the JSON files that exist and that the user also edits.
     pub json: BTreeMap<RelPath, Result<JsonFile, InvalidJson>>,
+    /// Text of the files that have a block of Hydor.
+    pub blocks: BTreeMap<BlockFile, String>,
 }
 
 impl Observed {
@@ -175,12 +179,8 @@ impl Force {
 /// What Hydor knows about a project before planning.
 #[derive(Debug, Clone, Copy)]
 pub struct Current<'a> {
-    /// Files of the target that Hydor registered.
-    pub records: &'a BTreeMap<RelPath, Record>,
-    /// Keys of JSON files that Hydor registered for the target.
-    pub keys: &'a [JsonRecord],
-    /// Entries of JSON files that Hydor registered for the target.
-    pub entries: &'a [JsonRecord],
+    /// What Hydor registered for the target.
+    pub known: &'a TargetState,
     /// Folders that Hydor created.
     pub folders: &'a BTreeSet<RelPath>,
     /// Temporary files of an interrupted run, which are deleted before anything else.
@@ -196,10 +196,12 @@ pub struct Current<'a> {
 }
 
 /// What to do in the project, for every target.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     /// Plan of each target, in the order of the manifest.
     pub targets: Vec<TargetPlan>,
+    /// What is hidden from git and goes to new worktrees.
+    pub blocks: BlockPlan,
 }
 
 /// What to do for one target.
@@ -217,26 +219,10 @@ pub struct TargetPlan {
     pub kept: Vec<Kept>,
     /// Explains what is kept.
     pub notes: Vec<Diagnostic>,
-    /// Files that will be registered once everything is applied.
-    pub records: BTreeMap<RelPath, Record>,
-    /// Keys of JSON files that will be registered once everything is applied, sorted.
-    pub keys: Vec<JsonRecord>,
-    /// Entries of JSON files that will be registered once everything is applied, sorted.
-    pub entries: Vec<JsonRecord>,
+    /// What will be registered once everything is applied.
+    pub state: TargetState,
     /// What the user must have approved to apply it.
     pub approvals: Approvals,
-}
-
-impl TargetPlan {
-    /// Whether something will be registered at a destination.
-    pub fn is_managed(&self, destination: &Destination) -> bool {
-        let state = TargetState {
-            files: self.records.clone(),
-            json_keys: self.keys.clone(),
-            json_entries: self.entries.clone(),
-        };
-        state.has(destination)
-    }
 }
 
 /// Change of one resource.
@@ -413,16 +399,18 @@ pub fn reconcile(target: TargetId, desired: &DesiredState, current: Current<'_>)
             blockers: Vec::new(),
             kept: Vec::new(),
             notes: Vec::new(),
-            records: BTreeMap::new(),
-            keys: Vec::new(),
-            entries: Vec::new(),
+            state: TargetState::default(),
             approvals: Approvals::of(desired),
         },
         changes: BTreeMap::new(),
         deleted: current.temps.iter().cloned().collect(),
     };
-    let known = current.records.values().map(|record| &record.resource);
-    let inside = current.keys.iter().chain(current.entries);
+    let known = current.known.files.values().map(|record| &record.resource);
+    let inside = current
+        .known
+        .json_keys
+        .iter()
+        .chain(&current.known.json_entries);
     let known = known.chain(inside.map(|record| &record.resource));
     let known: BTreeSet<&ResourceId> = known.collect();
     let arrays = draft.arrays(desired);
@@ -440,8 +428,8 @@ pub fn reconcile(target: TargetId, desired: &DesiredState, current: Current<'_>)
     for (resource, progress) in &mut draft.changes {
         progress.is_known |= known.contains(resource);
     }
-    draft.plan.keys.sort();
-    draft.plan.entries.sort();
+    draft.plan.state.json_keys.sort();
+    draft.plan.state.json_entries.sort();
     draft.finish(pending(desired, current.approvals))
 }
 
@@ -562,7 +550,7 @@ impl<'a> Draft<'a> {
                 artifacts.push((artifact, value));
             }
         }
-        for record in self.current.entries {
+        for record in &self.current.known.json_entries {
             let destination = Destination {
                 path: record.file.clone(),
                 pointer: Some(record.pointer.clone()),
@@ -577,10 +565,14 @@ impl<'a> Draft<'a> {
             });
             let wanted: Vec<Wanted<'_>> = wanted.collect();
             let (before, entries) = self.entries(&destination);
-            let decision = entries.map(|entries| decide(&wanted, &records, entries));
+            let decision = entries.map(|entries| {
+                decide(&wanted, &records, entries, &|index| {
+                    self.is_commented(&destination, Some(index))
+                })
+            });
             let others = decision.as_ref().map(|decision| {
                 let missing = |fate: &entries::Fate| *fate == entries::Fate::Missing;
-                let is_missing = decision.wanted.iter().any(|(fate, _)| missing(fate))
+                let is_missing = decision.wanted.iter().any(missing)
                     || decision.released.iter().any(|(_, index)| index.is_none());
                 if is_missing {
                     shown(&decision.unowned)
@@ -598,6 +590,16 @@ impl<'a> Draft<'a> {
             }
         });
         arrays.collect()
+    }
+
+    /// Whether replacing a key, or an entry of an array, would lose a comment that nobody allowed to
+    /// lose.
+    fn is_commented(&self, place: &Destination, index: Option<usize>) -> bool {
+        let file = self.current.observed.json.get(&place.path);
+        let commented = file.and_then(|file| Some(&file.as_ref().ok()?.commented));
+        let pointer = place.pointer.clone().unwrap_or_default();
+        commented.is_some_and(|commented| commented.contains(&(pointer, index)))
+            && !self.current.force.covers(place)
     }
 
     /// Hash of a JSON file and entries of one of its arrays, or why they cannot be known.
@@ -645,7 +647,7 @@ impl<'a> Draft<'a> {
             .collect();
         let wanted: BTreeSet<Destination> = artifacts.map(Artifact::destination).collect();
         let mut released: BTreeMap<ResourceId, Vec<Released>> = BTreeMap::new();
-        for (path, record) in self.current.records {
+        for (path, record) in &self.current.known.files {
             let destination = Destination::from(path.clone());
             if wanted.contains(&destination) {
                 continue;
@@ -666,7 +668,7 @@ impl<'a> Draft<'a> {
             let files = released.entry(record.resource.clone()).or_default();
             files.push(Released::new(destination, fate, delete));
         }
-        for record in self.current.keys {
+        for record in &self.current.known.json_keys {
             let destination = Destination {
                 path: record.file.clone(),
                 pointer: Some(record.pointer.clone()),
@@ -677,7 +679,14 @@ impl<'a> Draft<'a> {
             let (before, found) = self.key(&destination);
             let fate = match found {
                 Ok(None) => Fate::Gone,
-                Ok(Some(found)) => self.fate(found, record.hash, record.origin, &destination),
+                Ok(Some(found)) => {
+                    match self.fate(found, record.hash, record.origin, &destination) {
+                        Fate::Delete(_) if self.is_commented(&destination, None) => {
+                            Fate::Keep(KeptReason::Edited)
+                        }
+                        fate => fate,
+                    }
+                }
                 Err(reason @ BlockerReason::InvalidJson(_)) => {
                     self.block(&record.resource, &destination, reason);
                     continue;
@@ -848,14 +857,14 @@ impl<'a> Draft<'a> {
                         && record.file == destination.path
                         && Some(&record.pointer) == destination.pointer.as_ref()
                 };
-                let keys = self.current.keys.iter().filter(is_kept);
-                self.plan.keys.extend(keys.cloned());
-                let entries = self.current.entries.iter().filter(is_kept);
-                self.plan.entries.extend(entries.cloned());
-                let record = self.current.records.get(&destination.path);
+                let keys = self.current.known.json_keys.iter().filter(is_kept);
+                self.plan.state.json_keys.extend(keys.cloned());
+                let entries = self.current.known.json_entries.iter().filter(is_kept);
+                self.plan.state.json_entries.extend(entries.cloned());
+                let record = self.current.known.files.get(&destination.path);
                 let record = record.filter(|_| destination.pointer.is_none());
                 let record = record.map(|record| (destination.path.clone(), record.clone()));
-                self.plan.records.extend(record);
+                self.plan.state.files.extend(record);
             }
             self.plan.kept.push(Kept {
                 destination,
@@ -865,20 +874,16 @@ impl<'a> Draft<'a> {
         }
     }
 
-    /// Stops the plan. A file that is not valid stops it once, not once per entry.
+    /// Stops the plan.
     fn block(&mut self, resource: &ResourceId, destination: &Destination, reason: BlockerReason) {
         self.changes.entry(resource.clone()).or_default().is_blocked = true;
-        let is_same = |other: &Blocker| {
-            matches!(other.reason, BlockerReason::InvalidJson(_))
-                && other.destination.path == destination.path
+        let blocker = Blocker {
+            resource: resource.clone(),
+            destination: destination.clone(),
+            reason,
         };
-        let is_repeated = matches!(reason, BlockerReason::InvalidJson(_));
-        if !(is_repeated && self.plan.blockers.iter().any(is_same)) {
-            self.plan.blockers.push(Blocker {
-                resource: resource.clone(),
-                destination: destination.clone(),
-                reason,
-            });
+        if !self.plan.blockers.contains(&blocker) {
+            self.plan.blockers.push(blocker);
         }
     }
 
@@ -893,12 +898,11 @@ impl<'a> Draft<'a> {
                 return;
             }
         };
-        for ((artifact, value), (fate, is_known)) in array.artifacts.iter().zip(&decision.wanted) {
+        for ((artifact, value), fate) in array.artifacts.iter().zip(&decision.wanted) {
             let value = *value;
             let is_forced = self.current.force.covers(&array.destination);
             let progress = self.changes.entry(artifact.resource.clone()).or_default();
             progress.is_wanted = true;
-            progress.is_known |= is_known;
             let insert = || JsonEdit::Insert(value.clone());
             let (edit, origin) = match fate {
                 entries::Fate::Keep(origin) => (None, *origin),
@@ -932,7 +936,7 @@ impl<'a> Draft<'a> {
                     before: array.before,
                 });
             }
-            self.plan.entries.push(JsonRecord {
+            self.plan.state.json_entries.push(JsonRecord {
                 file: artifact.path.clone(),
                 pointer,
                 hash: json::hash(value),
@@ -947,10 +951,9 @@ impl<'a> Draft<'a> {
         let path = &artifact.path;
         let destination = Destination::from(path.clone());
         let hash = ContentHash::of(bytes);
-        let record = self.current.records.get(path);
+        let record = self.current.known.files.get(path);
         let progress = self.changes.entry(artifact.resource.clone()).or_default();
         progress.is_wanted = true;
-        progress.is_known |= record.is_some();
 
         let deleted = &self.deleted;
         let disappears = |files: &BTreeSet<RelPath>, folders: &BTreeSet<RelPath>| {
@@ -993,20 +996,24 @@ impl<'a> Draft<'a> {
             resource: artifact.resource.clone(),
             origin: wish.origin,
         };
-        self.plan.records.insert(path.clone(), record);
+        self.plan.state.files.insert(path.clone(), record);
     }
 
     /// Rows 1 to 7, 12 and 13 for a key of a JSON file.
     fn want_key(&mut self, artifact: &Artifact, pointer: &JsonPointer, value: &Value) {
         let destination = artifact.destination();
         let hash = json::hash(value);
-        let mut keys = self.current.keys.iter();
+        let mut keys = self.current.known.json_keys.iter();
         let record = keys.find(|key| key.file == artifact.path && key.pointer == *pointer);
         let known = record.map(|record| (record.hash, record.origin));
         let progress = self.changes.entry(artifact.resource.clone()).or_default();
         progress.is_wanted = true;
-        progress.is_known |= record.is_some();
         let (before, found) = self.key(&destination);
+        let is_other = found != Ok(Some(hash));
+        if is_other && record.is_some() && self.is_commented(&destination, None) {
+            self.block(&artifact.resource, &destination, BlockerReason::Drift);
+            return;
+        }
         let Some((wish, old)) = self.grant(artifact, &destination, hash, known, found) else {
             return;
         };
@@ -1023,7 +1030,7 @@ impl<'a> Draft<'a> {
                 before,
             });
         }
-        self.plan.keys.push(JsonRecord {
+        self.plan.state.json_keys.push(JsonRecord {
             file: artifact.path.clone(),
             pointer: pointer.clone(),
             hash,
@@ -1209,12 +1216,24 @@ impl Plan {
                 field(format!("block {} {code}", blocker.destination));
             }
         }
+        for edit in &self.blocks.edits {
+            let (file, id) = (edit.block.file.as_str(), &edit.block.id);
+            let after = edit.after.record.as_ref();
+            let after = after.map_or_else(|| "nothing".to_owned(), |after| after.hash.to_string());
+            field(format!("lines {file} {id} {after}"));
+        }
+        for blocker in &self.blocks.blockers {
+            field(format!("block {} {}", blocker.code, blocker.message));
+        }
         hasher.finish()
     }
 
     /// Whether applying it would change something. In a project without state, what each machine
     /// generates for itself does not count.
     pub fn has_changes(&self, has_state: bool) -> bool {
+        if has_state && !self.blocks.edits.is_empty() {
+            return true;
+        }
         let changes = self.targets.iter().flat_map(|plan| &plan.changes);
         let mut operations = changes.flat_map(|change| &change.operations);
         operations.any(|operation| match operation {
@@ -1240,9 +1259,30 @@ impl Plan {
         approvals
     }
 
+    /// Explains what stops it. A file that is not valid is explained once, not once per resource.
+    pub fn explain_blockers(&self) -> Vec<Diagnostic> {
+        let mut invalid = BTreeSet::new();
+        let blockers = self.targets.iter().flat_map(|plan| &plan.blockers);
+        let blockers = blockers.filter(|blocker| {
+            !matches!(blocker.reason, BlockerReason::InvalidJson(_))
+                || invalid.insert(&blocker.destination.path)
+        });
+        let blockers = blockers.map(Blocker::diagnostic);
+        blockers
+            .chain(self.blocks.blockers.iter().cloned())
+            .collect()
+    }
+
+    /// Explains what is kept or not done as the user could expect.
+    pub fn notes(&self) -> impl Iterator<Item = &Diagnostic> {
+        let targets = self.targets.iter().flat_map(|plan| &plan.notes);
+        targets.chain(&self.blocks.notes)
+    }
+
     /// Whether something stops it.
     pub fn is_blocked(&self) -> bool {
-        self.targets.iter().any(|plan| !plan.blockers.is_empty())
+        !self.blocks.blockers.is_empty()
+            || self.targets.iter().any(|plan| !plan.blockers.is_empty())
     }
 }
 
@@ -1352,9 +1392,7 @@ mod tests {
     #[derive(Default)]
     struct Case {
         desired: Vec<(&'static str, &'static str, &'static str)>,
-        records: BTreeMap<RelPath, Record>,
-        entries: Vec<JsonRecord>,
-        keys: Vec<JsonRecord>,
+        known: TargetState,
         wanted_keys: Vec<(&'static str, &'static str, &'static str)>,
         wanted_entries: Vec<(&'static str, &'static str, &'static str)>,
         folders: BTreeSet<RelPath>,
@@ -1378,7 +1416,7 @@ mod tests {
         }
 
         fn knows(mut self, file: &str, record: Record) -> Self {
-            self.records.insert(path(file), record);
+            self.known.files.insert(path(file), record);
             self
         }
 
@@ -1407,7 +1445,7 @@ mod tests {
         }
 
         fn knows_entry(mut self, owner: &str, array: &str, text: &str, origin: Origin) -> Self {
-            self.entries.push(JsonRecord {
+            self.known.json_entries.push(JsonRecord {
                 file: path(SETTINGS),
                 pointer: JsonPointer::new([array]),
                 hash: json::hash(&json!(text)),
@@ -1486,9 +1524,7 @@ mod tests {
             });
             let desired = DesiredState::new("loose", artifacts.collect(), grants.collect());
             let current = Current {
-                records: &self.records,
-                keys: &self.keys,
-                entries: &self.entries,
+                known: &self.known,
                 folders: &self.folders,
                 temps: &self.temps,
                 observed: &self.observed,
@@ -1548,7 +1584,7 @@ mod tests {
             (0, 1),
             "{plan:?}"
         );
-        assert!(plan.records.is_empty() && plan.blockers.is_empty());
+        assert!(plan.state.files.is_empty() && plan.blockers.is_empty());
         plan.notes[0].code
     }
 
@@ -1558,7 +1594,7 @@ mod tests {
         assert_eq!(operations(&plan), ["+x"]);
         assert_eq!(plan.changes[0].action, Action::Create);
         assert_eq!(
-            plan.records[&path("x")],
+            plan.state.files[&path("x")],
             record("a", "uno", Origin::Created)
         );
     }
@@ -1573,7 +1609,7 @@ mod tests {
         assert_eq!(plan.changes[0].action, Action::Adopt);
         assert_eq!(plan.changes[0].adopted, [path("x").into()]);
         assert_eq!(
-            plan.records[&path("x")],
+            plan.state.files[&path("x")],
             record("a", "uno", Origin::Adopted)
         );
     }
@@ -1596,7 +1632,7 @@ mod tests {
             assert_eq!(operations(&plan), ["+x"]);
             assert_eq!(plan.changes[0].action, Action::Update);
             assert_eq!(
-                plan.records[&path("x")],
+                plan.state.files[&path("x")],
                 record("a", "uno", Origin::Created)
             );
         }
@@ -1614,7 +1650,7 @@ mod tests {
             let plan = case.sees("x", present("uno")).plan();
             assert_nothing(&plan);
             assert!(plan.changes.is_empty());
-            assert_eq!(plan.records[&path("x")], record("a", "uno", expected));
+            assert_eq!(plan.state.files[&path("x")], record("a", "uno", expected));
         }
     }
 
@@ -1627,7 +1663,7 @@ mod tests {
             let plan = case.sees("x", present("uno")).plan();
             assert_eq!(operations(&plan), ["~x"]);
             assert_eq!(plan.changes[0].operations[0].before(), Some(hash("uno")));
-            assert_eq!(plan.records[&path("x")], record("a", "dos", origin));
+            assert_eq!(plan.state.files[&path("x")], record("a", "dos", origin));
         }
     }
 
@@ -1643,7 +1679,7 @@ mod tests {
     fn row_08_forgets() {
         let plan = Case::default().created("x", "uno").plan();
         assert_nothing(&plan);
-        assert!(plan.records.is_empty() && plan.changes.is_empty());
+        assert!(plan.state.files.is_empty() && plan.changes.is_empty());
     }
 
     #[test]
@@ -1654,7 +1690,7 @@ mod tests {
             .plan();
         assert_eq!(operations(&plan), ["-x"]);
         assert_eq!(plan.changes[0].action, Action::Delete);
-        assert!(plan.records.is_empty());
+        assert!(plan.state.files.is_empty());
     }
 
     #[test]
@@ -1750,7 +1786,7 @@ mod tests {
         assert_eq!(operations(&plan), ["~x"]);
         assert_eq!(plan.changes[0].operations[0].before(), Some(hash("mío")));
         assert_eq!(
-            plan.records[&path("x")],
+            plan.state.files[&path("x")],
             record("a", "uno", Origin::Created)
         );
         assert_eq!(
@@ -1853,7 +1889,7 @@ mod tests {
                 .collect();
             assert_eq!(files, ["s/same", "s/x"]);
             assert!(plan.kept.iter().all(|kept| kept.reason == reason));
-            let records: Vec<&str> = plan.records.keys().map(RelPath::as_str).collect();
+            let records: Vec<&str> = plan.state.files.keys().map(RelPath::as_str).collect();
             assert_eq!(records, ["s/same", "s/x"]);
         }
     }
@@ -1867,7 +1903,7 @@ mod tests {
             .sees("s/y", present("dos"));
         let plan = case.cleans().forces(None).plan();
         assert_eq!(operations(&plan), ["-s/x", "-s/y"]);
-        assert!(plan.kept.is_empty() && plan.records.is_empty());
+        assert!(plan.kept.is_empty() && plan.state.files.is_empty());
     }
 
     #[test]
@@ -1953,7 +1989,11 @@ mod tests {
         let hash = |text| {
             let case = Case::default().wants("a", "x", text).runs_something();
             let targets = vec![case.sees("x", present(text)).plan()];
-            Plan { targets }.hash()
+            Plan {
+                targets,
+                ..Plan::default()
+            }
+            .hash()
         };
         assert_eq!(hash("uno"), hash("uno"));
         assert_ne!(hash("uno"), hash("dos"));
@@ -2059,13 +2099,15 @@ mod tests {
         for (index, (wanted, known, found, force, expected)) in rows.iter().enumerate() {
             let mut case = Case::default().sees_entries(&[]);
             case.wanted_keys.extend(wanted.map(|text| ("a", "a", text)));
-            case.keys.extend(known.map(|(text, origin)| JsonRecord {
-                file: path(SETTINGS),
-                pointer: JsonPointer::new(["k", "a"]),
-                hash: json::hash(&json!(text)),
-                resource: resource("a"),
-                origin,
-            }));
+            case.known
+                .json_keys
+                .extend(known.map(|(text, origin)| JsonRecord {
+                    file: path(SETTINGS),
+                    pointer: JsonPointer::new(["k", "a"]),
+                    hash: json::hash(&json!(text)),
+                    resource: resource("a"),
+                    origin,
+                }));
             if let Some(Ok(file)) = case.observed.json.get_mut(&path(SETTINGS)) {
                 let value = found.map(|text| (JsonPointer::new(["k", "a"]), json!(text)));
                 file.keys.extend(value);
@@ -2077,7 +2119,7 @@ mod tests {
             match expected {
                 Ok((written, origin)) => {
                     assert_eq!(operations(&plan), *written, "row {index}");
-                    let found = plan.keys.first().map(|key| key.origin);
+                    let found = plan.state.json_keys.first().map(|key| key.origin);
                     assert_eq!(
                         (found, plan.blockers.len(), plan.kept.len()),
                         (*origin, 0, 0)
@@ -2114,11 +2156,100 @@ mod tests {
             message: "roto".to_owned(),
         };
         case.observed.json.insert(path(SETTINGS), Err(invalid));
-        let plan = case.plan();
+        let plan = whole(&case);
+        assert_eq!(plan.targets[0].blockers.len(), 2);
+        let explained = plan.explain_blockers();
+        assert_eq!((explained.len(), explained[0].code), (1, INVALID_JSON));
+    }
+
+    fn known_key(owner: &str, text: &str, origin: Origin) -> JsonRecord {
+        JsonRecord {
+            file: path(SETTINGS),
+            pointer: JsonPointer::new(["k", owner]),
+            hash: json::hash(&json!(text)),
+            resource: resource(owner),
+            origin,
+        }
+    }
+
+    /// Case where Hydor knows the key of `a` with the value `S`, which is there.
+    fn with_key(origin: Origin) -> Case {
+        let mut case = Case::default().sees_entries(&[]);
+        case.known.json_keys.push(known_key("a", "S", origin));
+        let file = case.observed.json.get_mut(&path(SETTINGS)).unwrap();
+        let file = file.as_mut().unwrap();
+        file.keys.insert(JsonPointer::new(["k", "a"]), json!("S"));
+        case
+    }
+
+    #[test]
+    fn a_key_with_a_comment_counts_as_edited() {
+        let case = |wanted: Option<&'static str>| {
+            let mut case = with_key(Origin::Created);
+            case.wanted_keys.extend(wanted.map(|text| ("a", "a", text)));
+            let file = case.observed.json.get_mut(&path(SETTINGS)).unwrap();
+            let commented = &mut file.as_mut().unwrap().commented;
+            commented.insert((JsonPointer::new(["k", "a"]), None));
+            case
+        };
+        assert_nothing(&case(Some("S")).plan());
+        assert_eq!(blocked_by(&case(Some("D")).plan()), BlockerReason::Drift);
+        assert_eq!(kept(&case(None).plan()), KEPT_EDITED);
+        let forced = case(Some("D")).forces(Some("s.json#/k/a")).plan();
+        assert_eq!(operations(&forced), ["~s.json#/k/a \"D\""]);
+        let forced = case(None).cleans().forces(None).plan();
+        assert_eq!(operations(&forced), ["-s.json#/k/a"]);
+    }
+
+    #[test]
+    fn forcing_replaces_an_entry_with_a_comment() {
+        let case = || {
+            let case = Case::default().sees_entries(&["mío", "S"]);
+            let case = case.wants_entry("a", "x", "D");
+            let mut case = case.knows_entry("a", "x", "S", Origin::Created);
+            let file = case.observed.json.get_mut(&path(SETTINGS)).unwrap();
+            let commented = &mut file.as_mut().unwrap().commented;
+            commented.insert((JsonPointer::new(["x"]), Some(1)));
+            case
+        };
+        let reason = blocked_by(&case().plan());
+        assert!(matches!(reason, BlockerReason::EntryMissing(_)));
+        let forced = case().forces(None).plan();
+        assert_eq!(operations(&forced), ["~s.json#/x[1] \"D\""]);
+    }
+
+    #[test]
+    fn cleaning_keeps_adopted_keys_unless_forced() {
+        let plan = with_key(Origin::Adopted).cleans().plan();
         assert_eq!(
-            (plan.blockers.len(), plan.blockers[0].diagnostic().code),
-            (1, INVALID_JSON)
+            (operations(&plan), plan.state.json_keys.len()),
+            (Vec::new(), 1)
         );
+        let forced = with_key(Origin::Adopted).cleans().forces(None).plan();
+        assert_eq!(operations(&forced), ["-s.json#/k/a"]);
+        assert!(forced.state.is_empty());
+    }
+
+    #[test]
+    fn rows_13_and_14_apply_to_keys_that_nobody_wants() {
+        let mut case = with_key(Origin::Created);
+        let invalid = InvalidJson {
+            line: 1,
+            column: 1,
+            message: "roto".to_owned(),
+        };
+        case.observed.json.insert(path(SETTINGS), Err(invalid));
+        assert_eq!(case.plan().blockers[0].diagnostic().code, INVALID_JSON);
+        let link = Observation::Blocked(BlockReason::Symlink(path(SETTINGS)));
+        let case = with_key(Origin::Created).sees(SETTINGS, link);
+        assert_eq!(kept(&case.plan()), KEPT_BLOCKED);
+    }
+
+    #[test]
+    fn what_the_team_commits_counts_without_state() {
+        let mut case = Case::default().sees_entries(&[]);
+        case.wanted_keys.push(("a", "a", "D"));
+        assert!(whole(&case).has_changes(false));
     }
 
     #[test]
@@ -2135,12 +2266,13 @@ mod tests {
         assert_eq!(operations(&plan), ["~s.json#/x[1] \"D\"", "-s.json#/x[2]"]);
         let actions: Vec<Action> = plan.changes.iter().map(|change| change.action).collect();
         assert_eq!(actions, [Action::Update, Action::Delete]);
-        assert_eq!(plan.entries.len(), 1);
+        assert_eq!(plan.state.json_entries.len(), 1);
         assert_nothing(&known(case().wants_entry("a", "x", "S").wants_entry("b", "x", "T")).plan());
         let mut other = known(case().wants_entry("a", "x", "D"));
         let hash = |case: &Case| {
             Plan {
                 targets: vec![case.plan()],
+                ..Plan::default()
             }
             .hash()
         };
@@ -2155,6 +2287,7 @@ mod tests {
         assert_eq!(plan.changes[0].operations[0].before(), None);
         let whole = Plan {
             targets: vec![plan],
+            ..Plan::default()
         };
         assert!(whole.has_changes(true) && !whole.has_changes(false));
     }
@@ -2176,13 +2309,23 @@ mod tests {
             .wants_entry("a", "x", "D")
             .plan();
         assert_eq!(plan.changes[0].action, Action::Adopt);
-        assert_eq!(plan.entries[0].origin, Origin::Adopted);
+        assert_eq!(plan.state.json_entries[0].origin, Origin::Adopted);
         assert!(
             !Plan {
-                targets: vec![plan]
+                targets: vec![plan],
+                ..Plan::default()
             }
             .has_changes(true)
         );
+    }
+
+    #[test]
+    fn row_a07_leaves_the_one_of_the_user() {
+        let case = Case::default().sees_entries(&["D", "S"]);
+        let case = case.wants_entry("a", "x", "D");
+        let plan = case.knows_entry("a", "x", "S", Origin::Created).plan();
+        assert_eq!(operations(&plan), ["-s.json#/x[1]"]);
+        assert_eq!(plan.state.json_entries[0].origin, Origin::Adopted);
     }
 
     #[test]
@@ -2233,14 +2376,22 @@ mod tests {
         let plan = case().plan();
         assert_eq!((operations(&plan), kept(&plan)), (Vec::new(), KEPT_ADOPTED));
         assert_eq!(
-            (plan.kept.len(), plan.entries.len(), plan.records.len()),
+            (
+                plan.kept.len(),
+                plan.state.json_entries.len(),
+                plan.state.files.len()
+            ),
             (2, 0, 0)
         );
         assert!(plan.notes[0].message.contains("sigue activo"));
         let plan = case().cleans().plan();
-        assert_eq!((plan.entries.len(), plan.records.len()), (1, 1));
+        assert_eq!(
+            (plan.state.json_entries.len(), plan.state.files.len()),
+            (1, 1)
+        );
         let forced = case().cleans().forces(None).plan();
         assert_eq!(operations(&forced), ["-s.json#/x[0]", "-script"]);
+        assert_eq!(kept(&case().forces(None).plan()), KEPT_ADOPTED);
     }
 
     #[test]
@@ -2262,7 +2413,7 @@ mod tests {
             (forced.notes.len(), forced.notes[0].code),
             (1, ENTRY_MISSING)
         );
-        assert_eq!(forced.entries, []);
+        assert_eq!(forced.state.json_entries, []);
     }
 
     #[test]
@@ -2280,12 +2431,17 @@ mod tests {
             .json
             .insert(path(SETTINGS), Err(invalid.clone()));
         let case = case.sees(SETTINGS, present("json")).forces(None);
-        let plan = case.plan();
-        assert_eq!(plan.blockers.len(), 1);
-        assert_eq!(plan.blockers[0].reason, BlockerReason::InvalidJson(invalid));
-        let at = plan.blockers[0].diagnostic().location.unwrap();
+        let plan = whole(&case);
+        let blockers = &plan.targets[0].blockers;
+        let owners = blockers
+            .iter()
+            .map(|blocker| blocker.resource.name.as_str());
+        assert_eq!(owners.collect::<Vec<_>>(), ["c", "a", "b"]);
+        assert_eq!(blockers[0].reason, BlockerReason::InvalidJson(invalid));
+        assert_eq!(plan.explain_blockers().len(), 1);
+        let at = plan.explain_blockers()[0].location.clone().unwrap();
         assert_eq!((at.file.as_str(), at.line, at.column), (SETTINGS, 2, 3));
-        assert_eq!(case.cleans().plan().blockers.len(), 1);
+        assert_eq!(whole(&case.cleans()).explain_blockers().len(), 1);
     }
 
     #[test]
@@ -2307,11 +2463,17 @@ mod tests {
 
     #[test]
     fn destinations_read_what_they_write() {
-        for text in ["a/b.md", "s.json", "s.json#/hooks/Stop", "a#/b.md"] {
+        for text in [
+            "a/b.md",
+            "s.json",
+            "s.json#/hooks/Stop",
+            "a#/b.md",
+            "s.json#a",
+        ] {
             assert_eq!(Destination::parse(text).unwrap().to_string(), text);
         }
         assert_eq!(Destination::parse("a#/b.md").unwrap().pointer, None);
-        for text in ["", "../s.json#/a", "s.json#a"] {
+        for text in ["", "../s.json#/a"] {
             assert!(Destination::parse(text).is_err(), "{text}");
         }
     }
@@ -2366,7 +2528,7 @@ mod tests {
         let plan = same.sees("x", present("uno")).plan();
         assert_nothing(&plan);
         assert_eq!(
-            plan.records[&path("x")],
+            plan.state.files[&path("x")],
             record("b", "uno", Origin::Created)
         );
 
@@ -2374,7 +2536,7 @@ mod tests {
         let plan = other.sees("x", present("uno")).plan();
         assert_eq!(operations(&plan), ["~x"]);
         assert_eq!(
-            plan.records[&path("x")],
+            plan.state.files[&path("x")],
             record("b", "dos", Origin::Created)
         );
     }
@@ -2404,6 +2566,7 @@ mod tests {
     fn whole(case: &Case) -> Plan {
         Plan {
             targets: vec![case.plan()],
+            ..Plan::default()
         }
     }
 

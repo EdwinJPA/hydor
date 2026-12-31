@@ -3,11 +3,32 @@
 
 mod support;
 
+use std::fs;
+use std::path::Path;
+
 use support::{MANIFEST, Sandbox, repository, run_in};
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
 
 #[test]
 fn plans_first_skill() {
-    let project = repository().join("tests/fixtures/projects/first-skill");
+    let sandbox = Sandbox::new();
+    let fixtures = repository().join("tests/fixtures");
+    for folder in ["packs/first-skill", "projects/first-skill"] {
+        copy(&fixtures.join(folder), &sandbox.path(folder));
+    }
+    let project = sandbox.path("projects/first-skill");
     let text = run_in(&project, &["plan"]);
     assert_eq!((text.code, text.stderr.as_str()), (0, ""));
     insta::assert_snapshot!("first_skill_text", text.stdout);

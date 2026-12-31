@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use hydor_core::blocks::{BlockPlan, Blocks};
 use hydor_core::diagnostic::{Checked, Diagnostic, Diagnostics, Findings, Location};
 use hydor_core::document::SourceText;
 use hydor_core::git::CommitId;
@@ -15,9 +16,11 @@ use hydor_core::pack::{self, Limits, PackInfo, PackTree, parse_pack};
 use hydor_core::reconcile::{Current, Force, Mode, Plan, TargetPlan, reconcile};
 use hydor_core::select::{Selection, assemble};
 use hydor_core::state::{Recovered, State, TargetState};
-use hydor_core::target::{DesiredState, Target};
+use hydor_core::target::{DesiredState, Target, Visibility};
 use hydor_core::trust::Approvals;
 use hydor_fs::approvals::ApprovalStore;
+use hydor_fs::blocks::read_blocks;
+use hydor_fs::git_layout::{GitLayout, git_layout};
 use hydor_fs::observe::{existing_folders, observe, observe_json};
 use hydor_fs::store::{LOCK_FILE, STATE_FILE, read};
 use hydor_source::cache::Cache;
@@ -57,6 +60,16 @@ pub(crate) struct Project {
     pub(crate) lock_changed: bool,
     /// Where the approvals of the user are.
     pub(crate) approvals: ApprovalStore,
+    /// Repository that holds the project, if there is one.
+    pub(crate) git: Option<GitLayout>,
+}
+
+/// Everything needed to clean a project.
+pub(crate) struct Cleaning {
+    pub(crate) plan: Plan,
+    pub(crate) recovered: Recovered,
+    pub(crate) approvals: ApprovalStore,
+    pub(crate) git: Option<GitLayout>,
 }
 
 /// Pack of a project.
@@ -103,12 +116,6 @@ impl Project {
     pub(crate) fn has_changes(&self) -> bool {
         self.lock_changed || self.plan.has_changes(self.has_state)
     }
-
-    /// Errors of the destinations that stop the plan.
-    pub(crate) fn blockers(&self) -> Vec<Diagnostic> {
-        let blockers = self.plan.targets.iter().flat_map(|plan| &plan.blockers);
-        blockers.map(|blocker| blocker.diagnostic()).collect()
-    }
 }
 
 /// Reads the manifest of a project.
@@ -145,9 +152,10 @@ pub(crate) fn prepare_clean(
     place: &Place,
     force: &Force,
     sources: &mut Sources,
-) -> Result<Option<(Plan, Recovered, ApprovalStore)>, Diagnostics> {
+) -> Result<Option<Cleaning>, Diagnostics> {
     let root = &place.root;
-    let (recovered, has_state) = read_state(root, sources)?;
+    let git = git_layout(root);
+    let (recovered, has_state) = read_state(root, git.as_ref(), sources)?;
     if !has_state {
         return Ok(None);
     }
@@ -159,7 +167,13 @@ pub(crate) fn prepare_clean(
         let plan = plan_target(root, *target, &nothing, &recovered, options, &nobody)?;
         targets.push(plan);
     }
-    Ok(Some((Plan { targets }, recovered, approval_store(place)?)))
+    let blocks = plan_blocks(root, git.as_ref(), &[], &targets, &recovered);
+    Ok(Some(Cleaning {
+        plan: Plan { targets, blocks },
+        recovered,
+        approvals: approval_store(place)?,
+        git,
+    }))
 }
 
 /// Reads everything else and compares it.
@@ -176,7 +190,8 @@ pub(crate) fn prepare(
         manifest.use_profile(profile)?;
     }
     let old_lock = read_lock(root, sources)?;
-    let (recovered, has_state) = read_state(root, sources)?;
+    let git = git_layout(root);
+    let (recovered, has_state) = read_state(root, git.as_ref(), sources)?;
     let store = approval_store(place)?;
     let approved = store.read()?;
 
@@ -195,6 +210,7 @@ pub(crate) fn prepare(
 
     let start = Instant::now();
     let mut targets = Vec::new();
+    let mut states = Vec::new();
     for id in &manifest.targets {
         for target in TARGETS.iter().filter(|target| target.id() == *id) {
             let desired = keep(
@@ -203,14 +219,14 @@ pub(crate) fn prepare(
             );
             let options = (Mode::Sync, force);
             let plan = plan_target(root, *target, &desired, &recovered, options, &approved)?;
-            plan.notes
-                .iter()
-                .for_each(|note| findings.push(note.clone()));
             targets.push(plan);
+            states.push(desired);
         }
     }
+    let blocks = plan_blocks(root, git.as_ref(), &states, &targets, &recovered);
+    let plan = Plan { targets, blocks };
+    plan.notes().for_each(|note| findings.push(note.clone()));
     log(start, "plan");
-    let plan = Plan { targets };
     let missing = plan.requests().count();
     let needed = plan.approvals().len();
     info!(
@@ -232,6 +248,7 @@ pub(crate) fn prepare(
         lock_changed: old_lock.as_ref() != Some(&read.lock),
         lock: read.lock,
         approvals: store,
+        git,
     }))
 }
 
@@ -265,7 +282,11 @@ pub(crate) fn read_lock(root: &Path, sources: &mut Sources) -> Result<Option<Loc
     lock.map(Some)
 }
 
-fn read_state(root: &Path, sources: &mut Sources) -> Result<(Recovered, bool), Diagnostics> {
+fn read_state(
+    root: &Path,
+    git: Option<&GitLayout>,
+    sources: &mut Sources,
+) -> Result<(Recovered, bool), Diagnostics> {
     let Some(source) = read_text(root, STATE_FILE)? else {
         let state = State::default();
         let temps = Vec::new();
@@ -279,6 +300,10 @@ fn read_state(root: &Path, sources: &mut Sources) -> Result<(Recovered, bool), D
     let folders = state.pending.iter().flat_map(|journal| &journal.dirs);
     let folders = existing_folders(root, folders)?;
     if state.pending.is_some() {
+        let texts = read_blocks(root, git).into_iter();
+        observed.blocks = texts
+            .filter_map(|(file, text)| Some((file, text.ok()??)))
+            .collect();
         info!("se recupera un sync que no terminó");
     }
     Ok((state.recover(&observed, &folders), true))
@@ -456,6 +481,31 @@ fn approval_store(place: &Place) -> Result<ApprovalStore, Diagnostic> {
     ApprovalStore::new(folder, &place.root)
 }
 
+/// Plans what is hidden from git and what goes to new worktrees. `desired` is empty when cleaning.
+fn plan_blocks(
+    root: &Path,
+    git: Option<&GitLayout>,
+    desired: &[DesiredState],
+    targets: &[TargetPlan],
+    recovered: &Recovered,
+) -> BlockPlan {
+    let artifacts = desired.iter().flat_map(DesiredState::artifacts);
+    let private = artifacts.filter(|artifact| artifact.visibility == Visibility::Private);
+    let private = private.map(|artifact| (&artifact.resource, &artifact.path));
+    let known = recovered.state.targets.values();
+    let known = known.flat_map(|state| &state.files);
+    let blocks = Blocks {
+        repository: git.map(|git| &git.repository),
+        private: &private.collect(),
+        known: &known
+            .map(|(path, record)| (&record.resource, path))
+            .collect(),
+        registered: &recovered.state.blocks,
+        has_state: targets.iter().any(|plan| !plan.state.is_empty()),
+    };
+    blocks.plan(&read_blocks(root, git))
+}
+
 fn plan_target(
     root: &Path,
     target: &dyn Target,
@@ -476,9 +526,7 @@ fn plan_target(
     let places = wanted.filter_map(|artifact| Some((&artifact.path, artifact.place()?)));
     observe_json(root, &mut observed, places.chain(known.places()))?;
     let current = Current {
-        records: &known.files,
-        keys: &known.json_keys,
-        entries: &known.json_entries,
+        known,
         folders: &recovered.state.created.dirs,
         temps: &recovered.temps,
         observed: &observed,

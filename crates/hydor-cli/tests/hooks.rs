@@ -250,7 +250,8 @@ fn a_sync_that_died_after_the_settings_is_finished() {
         "schema_version": 1,
         "targets": {},
         "created": {"dirs": [], "json_containers": []},
-        "pending": {"dirs": [], "files": [{
+        "blocks": [],
+        "pending": {"dirs": [], "blocks": [], "files": [{
             "path": SETTINGS,
             "after": format!("sha256:{}", "0".repeat(64)),
             "temp": null,

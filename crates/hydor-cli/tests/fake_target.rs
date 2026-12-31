@@ -11,6 +11,7 @@ use hydor_core::manifest::{TargetOptions, parse_manifest};
 use hydor_core::pack::{PackTree, parse_pack};
 use hydor_core::reconcile::{Action, Current, Force, Mode, Observed, reconcile};
 use hydor_core::select::assemble;
+use hydor_core::state::TargetState;
 use hydor_core::target::{Artifact, Content, DesiredState, Target, Visibility};
 use hydor_core::trust::Approvals;
 
@@ -85,9 +86,7 @@ fn second_target_needs_no_core_change() {
         ID,
         &desired,
         Current {
-            records: &BTreeMap::new(),
-            keys: &[],
-            entries: &[],
+            known: &TargetState::default(),
             folders: &BTreeSet::new(),
             temps: &[],
             observed: &Observed::default(),

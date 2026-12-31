@@ -201,6 +201,55 @@ fn cached_plan_runs_no_git() {
 }
 
 #[test]
+fn nobody_is_asked_for_a_password_without_a_terminal() {
+    let sandbox = Sandbox::with_skill();
+    let url = "ssh://git@ejemplo.invalid/x.git";
+    sandbox.write("project/hydor.toml", manifest(url, "tag = \"v1\"", ""));
+    let ssh = "echo PREGUNTA=$GIT_TERMINAL_PROMPT >&2; false";
+    let env = [("GIT_SSH_COMMAND", ssh)];
+    let project = sandbox.path("project");
+    let run = run_with_env(&project, &["plan", "--json"], &sandbox.data(), &env);
+    assert_eq!(run.codes(), ["source.unreachable"]);
+    assert!(run.stdout.contains("PREGUNTA=0"), "{}", run.stdout);
+}
+
+#[test]
+fn the_folder_of_the_user_configures_nothing() {
+    let sandbox = Sandbox::with_skill();
+    let local = sandbox.repository("pack");
+    let marker = sandbox
+        .path("ejecutado")
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+    let config = format!(
+        "[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tsshCommand = \"touch '{marker}'; false\"\n\
+         [remote \"{local}\"]\n\tuploadpack = \"touch '{marker}'; git-upload-pack\"\n"
+    );
+    for (path, text) in [
+        ("HEAD", "ref: refs/heads/main\n"),
+        ("config", &config),
+        ("objects/.keep", ""),
+        ("refs/.keep", ""),
+    ] {
+        sandbox.write(&format!("project/{path}"), text);
+    }
+    let remote = "ssh://git@ejemplo.invalid/x.git";
+    for (url, code) in [(local.as_str(), 0), (remote, 1)] {
+        for version in ["tag = \"v1\"", "rev = \"0123456\""] {
+            sandbox.write("project/hydor.toml", manifest(url, version, ""));
+            for args in [&["plan"][..], &["update"], &["status", "--check-updates"]] {
+                let run = sandbox.run(args);
+                if version.starts_with("tag") {
+                    assert_eq!(run.code, code, "{args:?}: {}", run.stderr);
+                }
+            }
+        }
+    }
+    assert!(!sandbox.path("ejecutado").exists());
+}
+
+#[test]
 fn git_only_receives_manifest_urls() {
     let (sandbox, url) = project("tag = \"v1\"");
     let run = sandbox.run(&["sync", "-vv"]);

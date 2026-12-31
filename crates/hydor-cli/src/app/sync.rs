@@ -78,7 +78,7 @@ fn finish(root: &Path, options: Options<'_>, checked: Checked<Project>) -> Outco
         failed_at: None,
     };
     let project = &report.project;
-    let blockers = project.blockers();
+    let blockers = project.plan.explain_blockers();
     if !blockers.is_empty() {
         diagnostics.extend(blockers);
         return Outcome::finished(report, diagnostics, Exit::Blocked);
@@ -102,6 +102,7 @@ fn finish(root: &Path, options: Options<'_>, checked: Checked<Project>) -> Outco
     }
     let job = Job {
         root,
+        git: project.git.as_ref(),
         plan: &project.plan,
         state: &project.state,
         temps: &project.temps,
@@ -192,7 +193,7 @@ fn check_force(force: &Force, project: &Project) -> Result<(), Diagnostics> {
     for destination in &force.destinations {
         let is_known = project.plan.targets.iter().any(|plan| {
             let records = project.state.targets.get(plan.target.as_str());
-            plan.is_managed(destination)
+            plan.state.has(destination)
                 || plan
                     .blockers
                     .iter()

@@ -116,7 +116,8 @@ fn clean_reports_operations() {
             {"op": "delete", "path": MAIN, "pointer": null},
             {"op": "delete", "path": ASSET, "pointer": null}
         ],
-        "kept": []
+        "kept": [],
+        "blocks": []
     });
     assert_eq!(run.json()["data"], expected);
 }

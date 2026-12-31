@@ -47,7 +47,8 @@ expression: "json.stdout.replace(&version, \"\\\"[version]\\\"\")"
         ],
         "blockers": []
       }
-    ]
+    ],
+    "blocks": []
   },
   "diagnostics": []
 }

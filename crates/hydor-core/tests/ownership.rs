@@ -9,7 +9,7 @@ use hydor_core::json::{self, JsonEdit, JsonFile, JsonPointer};
 use hydor_core::reconcile::{
     BlockReason, Current, FileOp, Force, Mode, Observation, Observed, reconcile,
 };
-use hydor_core::state::{JsonRecord, Origin, Record};
+use hydor_core::state::{JsonRecord, Origin, Record, TargetState};
 use hydor_core::target::{Artifact, Content, DesiredState, Visibility};
 use hydor_core::trust::Approvals;
 use proptest::prelude::*;
@@ -127,9 +127,10 @@ impl Project {
             ..Observed::default()
         };
         let current = Current {
-            records: &self.records,
-            keys: &[],
-            entries: &[],
+            known: &TargetState {
+                files: self.records.clone(),
+                ..TargetState::default()
+            },
             folders: &self.folders,
             temps: &[],
             observed: &observed,
@@ -165,7 +166,7 @@ impl Project {
                 self.folders.extend(path.parents());
             }
         }
-        self.records = plan.records;
+        self.records = plan.state.files;
     }
 }
 
@@ -233,11 +234,13 @@ impl Shared {
         let observed = Observed {
             files: BTreeMap::from([(file.clone(), Observation::Present(ContentHash::of(b"")))]),
             json: BTreeMap::from([(file, Ok(content))]),
+            ..Observed::default()
         };
         let current = Current {
-            records: &BTreeMap::new(),
-            keys: &[],
-            entries: &self.records,
+            known: &TargetState {
+                json_entries: self.records.clone(),
+                ..TargetState::default()
+            },
             folders: &BTreeSet::new(),
             temps: &[],
             observed: &observed,
@@ -269,7 +272,7 @@ impl Shared {
             }
         }
         self.entries = kept.into_iter().flatten().chain(added).collect();
-        self.records = plan.entries;
+        self.records = plan.state.json_entries;
         for record in &self.records {
             let is_there = self
                 .entries

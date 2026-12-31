@@ -35,12 +35,20 @@ pub(crate) fn read<'a>(
                     .and_then(|value| value.to_serde_value());
                 file.keys
                     .extend(value.map(|value| (pointer.clone(), value)));
+                let property = document.property(pointer)?;
+                if property.is_some_and(|property| has_comment_inside(&property.into())) {
+                    file.commented.insert((pointer.clone(), None));
+                }
             }
             JsonPlace::Array(pointer) => {
                 if let Some(array) = document.array(pointer)? {
                     let entries = array.elements().into_iter();
                     let entries = entries.map(|entry| entry.to_serde_value().unwrap_or_default());
                     file.arrays.insert(pointer.clone(), entries.collect());
+                    let entries = array.elements().into_iter().enumerate();
+                    let commented = entries.filter(|(_, entry)| has_comment_inside(entry));
+                    let commented = commented.map(|(index, _)| (pointer.clone(), Some(index)));
+                    file.commented.extend(commented);
                 }
             }
         }
@@ -60,7 +68,9 @@ pub(crate) fn apply_edits(
     edits: &[(&JsonPointer, &JsonEdit)],
     ours: &BTreeSet<JsonPointer>,
 ) -> Result<Edited, InvalidJson> {
-    let document = Document::parse(text.unwrap_or("{}\n"))?;
+    let old = text.unwrap_or("{}\n");
+    let mut document = Document::parse(old)?;
+    document.mark = unused_mark(old, edits);
     let mut containers = ours.clone();
     if text.is_none() {
         containers.insert(JsonPointer::default());
@@ -105,21 +115,14 @@ pub(crate) fn apply_edits(
             Change::Replace(entry, value) => replace(entry, input(value)),
             Change::Remove(entry) => {
                 if has_comment_behind(&entry) {
-                    replace(entry, CstInputValue::String(MARK.to_owned()));
+                    replace(entry, CstInputValue::String(document.mark.clone()));
                 } else {
                     entry.remove();
                 }
             }
             Change::Set(pointer, value) => document.set(pointer, input(value), &mut containers),
             Change::Unset(pointer) => {
-                if let Some(property) = document.property(pointer)? {
-                    let node = CstNode::from(property.clone());
-                    if has_comment_behind(&node) {
-                        drop(property.replace_with(MARK, CstInputValue::Null));
-                    } else {
-                        property.remove();
-                    }
-                }
+                document.remove(pointer)?;
             }
         }
     }
@@ -128,25 +131,49 @@ pub(crate) fn apply_edits(
             containers.remove(pointer);
         }
     }
-    Ok(Edited {
-        text: document.into_text().map(cut_marks),
-        containers,
-    })
+    let mark = std::mem::take(&mut document.mark);
+    let text = document.into_text().map(|text| cut_marks(text, &mark));
+    text.as_deref().map(Document::parse).transpose()?;
+    Ok(Edited { text, containers })
 }
 
-/// Whether a comment follows on the same line.
+/// Whether there is a comment anywhere inside.
+fn has_comment_inside(node: &CstNode) -> bool {
+    let mut nodes = node.children();
+    while let Some(node) = nodes.pop() {
+        if node.is_comment() {
+            return true;
+        }
+        nodes.extend(node.children());
+    }
+    false
+}
+
+/// Whether a comment follows on the same line, also after the comma.
 fn has_comment_behind(node: &CstNode) -> bool {
-    let mut next = node.next_siblings().skip_while(CstNode::is_whitespace);
+    let is_between = |node: &CstNode| node.is_whitespace() || node.token_char() == Some(',');
+    let mut next = node.next_siblings().skip_while(is_between);
     next.next().is_some_and(|next| next.is_comment())
 }
 
-/// Name of what goes away from the text afterwards, because the editor would also remove the comment
-/// that the user wrote behind it.
-const MARK: &str = "\u{1}hydor";
+/// Name for what goes away from the text afterwards, because the editor would also remove the comment
+/// that the user wrote behind it. It is neither in the file nor in what is written to it.
+fn unused_mark(text: &str, edits: &[(&JsonPointer, &JsonEdit)]) -> String {
+    let written = edits.iter().map(|(pointer, edit)| match edit {
+        JsonEdit::Insert(value) | JsonEdit::Replace { value, .. } | JsonEdit::Set { value, .. } => {
+            format!("{pointer} {value}")
+        }
+        JsonEdit::Remove { .. } | JsonEdit::Unset { .. } => pointer.to_string(),
+    });
+    let all: Vec<String> = written.chain([text.to_owned()]).collect();
+    let mut marks = (0..).map(|number| format!("hydor-{number}"));
+    let is_unused = |mark: &String| !all.iter().any(|text| text.contains(mark));
+    marks.find(is_unused).unwrap_or_default()
+}
 
 /// Removes what has the mark, with its comma and the space before it.
-fn cut_marks(mut text: String) -> String {
-    let mark = Value::from(MARK).to_string();
+fn cut_marks(mut text: String, mark: &str) -> String {
+    let mark = format!("\"{mark}\"");
     while let Some(start) = text.find(&mark) {
         let after_name = start + mark.len();
         let value = text[after_name..].trim_start().strip_prefix(':');
@@ -196,6 +223,8 @@ struct Document {
     root: CstRootNode,
     object: CstObject,
     has_mark: bool,
+    /// Name of what is cut from the text at the end.
+    mark: String,
     is_deleted: std::cell::Cell<bool>,
 }
 
@@ -219,6 +248,7 @@ impl Document {
             object,
             root,
             has_mark: content.is_some(),
+            mark: String::new(),
             is_deleted: std::cell::Cell::new(false),
         })
     }
@@ -297,11 +327,9 @@ impl Document {
         created: &mut BTreeSet<JsonPointer>,
     ) {
         let (object, key) = self.parent(pointer, created);
-        let properties = object.properties().into_iter();
-        let mut same = properties.filter(|one| one.decoded_name().as_deref() == Some(key));
-        match same.next() {
-            Some(property) => property.set_value(value),
-            None => drop(object.append(key, value)),
+        match self.property(pointer) {
+            Ok(Some(property)) => property.set_value(value),
+            _ => drop(object.append(key, value)),
         }
     }
 
@@ -340,10 +368,20 @@ impl Document {
             self.is_deleted.set(!has_comments);
             return Ok(!has_comments);
         }
-        if let Some(property) = self.property(pointer)? {
-            property.remove();
-        }
+        self.remove(pointer)?;
         Ok(true)
+    }
+
+    /// Removes a key, but not the comment behind it.
+    fn remove(&self, pointer: &JsonPointer) -> Result<(), InvalidJson> {
+        if let Some(property) = self.property(pointer)? {
+            if has_comment_behind(&property.clone().into()) {
+                drop(property.replace_with(&self.mark, CstInputValue::Null));
+            } else {
+                property.remove();
+            }
+        }
+        Ok(())
     }
 
     fn into_text(self) -> Option<String> {
@@ -404,6 +442,7 @@ fn small(value: usize) -> u32 {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn stop() -> JsonPointer {
         JsonPointer::new(["hooks", "Stop"])
@@ -565,6 +604,7 @@ mod tests {
             "{\n  \"mcpServers\": {\n    \"github\": {} // del equipo\n  }\n}\n",
             "{\n  \"mcpServers\": { \"github\": {} /* del equipo */ }\n}\n",
             "{\n  \"mcpServers\": { /* del equipo */ }\n}\n",
+            "{\n  \"mcpServers\": {\n    \"github\": {} /* del equipo */ }\n}\n",
         ] {
             let (_, after) = key_round_trip(Some(original));
             let after = after.unwrap();
@@ -595,6 +635,117 @@ mod tests {
             );
             assert!(read(&after, [JsonPlace::Array(&stop())]).is_ok(), "{after}");
         }
+    }
+
+    #[test]
+    fn comments_after_what_hydor_created_survive() {
+        let key = JsonPointer::new(["mcpServers", "db"]);
+        let set = JsonEdit::Set {
+            old: None,
+            value: json!({"a": [1]}),
+        };
+        let unset = JsonEdit::Unset {
+            old: hash(&json!({"a": [1]})),
+        };
+        let added = apply_edits(None, &[(&key, &set)], &none()).unwrap();
+        let text = added.text.unwrap();
+        for (place, comment) in [
+            ("\n  }\n}", "\n  } // mío\n}"),
+            ("\n    }\n", "\n    } // mío\n"),
+            ("{\n  \"mcp", "// mío\n{\n  \"mcp"),
+            ("}\n", "}\n// mío\n"),
+        ] {
+            let start = text.rfind(place).unwrap();
+            let edited = format!(
+                "{}{comment}{}",
+                &text[..start],
+                &text[start + place.len()..]
+            );
+            let after = apply_edits(Some(&edited), &[(&key, &unset)], &added.containers);
+            let after = after.unwrap().text.unwrap();
+            assert_eq!(after.matches("// mío").count(), 1, "{edited}{after}");
+            assert!(!after.contains("db") && !after.contains("hydor"), "{after}");
+            assert!(read(&after, [JsonPlace::Key(&key)]).is_ok(), "{after}");
+        }
+    }
+
+    #[test]
+    fn comments_after_the_comma_survive() {
+        let key = JsonPointer::new(["k", "b"]);
+        let unset = JsonEdit::Unset {
+            old: hash(&json!(1)),
+        };
+        for (before, expected) in [
+            (
+                "{\"k\": {\n  \"a\": 0,\n  \"b\": 1, // mío\n  \"c\": 2\n}}",
+                json!({"a": 0, "c": 2}),
+            ),
+            (
+                "{\"k\": {\n  \"b\": 1, // mío\n  \"c\": 2\n}}",
+                json!({"c": 2}),
+            ),
+            ("{\"k\": {\n  \"b\": 1, // mío\n}}", json!({})),
+            ("{\"k\": {\"b\": 1, /* mío */ \"c\": 2}}", json!({"c": 2})),
+        ] {
+            let after = apply_edits(Some(before), &[(&key, &unset)], &none());
+            let after = after.unwrap().text.unwrap();
+            assert_eq!(after.matches("mío").count(), 1, "{after}");
+            let place = JsonPointer::new(["k"]);
+            let found = read(&after, [JsonPlace::Key(&place)]).unwrap();
+            assert_eq!(found.keys[&place], expected, "{after}");
+        }
+        let array = JsonPointer::new(["x"]);
+        let remove = JsonEdit::Remove {
+            index: 1,
+            old: hash(&json!(1)),
+        };
+        let before = "{\"x\": [\n  0,\n  1, // mío\n  2\n]}";
+        let after = apply_edits(Some(before), &[(&array, &remove)], &none());
+        let after = after.unwrap().text.unwrap();
+        assert_eq!(after.matches("// mío").count(), 1, "{after}");
+        let found = read(&after, [JsonPlace::Array(&array)]).unwrap();
+        assert_eq!(found.entries(&array), [json!(0), json!(2)]);
+    }
+
+    #[test]
+    fn no_value_is_taken_for_a_mark() {
+        let (key, gone) = (JsonPointer::new(["k", "a"]), JsonPointer::new(["k", "b"]));
+        for text in ["\u{1}hydor", "hydor-0", "hydor-1", "ñ"] {
+            let value = json!({text: [text, "abñdef"], "x": text});
+            let set = JsonEdit::Set {
+                old: None,
+                value: value.clone(),
+            };
+            let unset = JsonEdit::Unset {
+                old: hash(&json!(text)),
+            };
+            let before = json!({"k": {"b": text}, "otra": text}).to_string();
+            let before = before.replace("},", " // mío\n},");
+            let edits = [(&key, &set), (&gone, &unset)];
+            let after = apply_edits(Some(&before), &edits, &none());
+            let after = after.unwrap().text.unwrap();
+            let other = JsonPointer::new(["otra"]);
+            let places = [&key, &gone, &other].map(JsonPlace::Key);
+            let found = read(&after, places).unwrap().keys;
+            let expected = BTreeMap::from([(key.clone(), value), (other, json!(text))]);
+            assert_eq!(found, expected, "{after}");
+            assert!(after.contains("mío"), "{after}");
+        }
+    }
+
+    #[test]
+    fn comments_inside_are_seen() {
+        let (key, array) = (JsonPointer::new(["k", "a"]), JsonPointer::new(["x"]));
+        let places = [JsonPlace::Key(&key), JsonPlace::Array(&array)];
+        let commented = |text: &str| read(text, places).unwrap().commented;
+        let plain = "// a\n{\n  /* b */ \"k\": { // c\n \"a\": {\"b\": 1} // d\n},\n\"x\": [ /* e */ 1 /* f */, 2]}";
+        assert_eq!(commented(plain), BTreeSet::new());
+        for value in ["/* a */ {\"b\": 1}", "{\"b\": [[/* a */]]}", "{ // a\n}"] {
+            let found = commented(&format!("{{\"k\": {{\"a\": {value}}}}}"));
+            assert_eq!(found, BTreeSet::from([(key.clone(), None)]), "{value}");
+        }
+        let found = commented("{\"x\": [1, {\"b\": 1 /* a */}, [2]]}");
+        assert_eq!(found, BTreeSet::from([(array.clone(), Some(1))]));
     }
 
     #[test]

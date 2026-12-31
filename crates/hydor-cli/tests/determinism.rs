@@ -10,7 +10,7 @@ use hydor_core::id::FieldHasher;
 use support::{Sandbox, repository};
 
 /// Changes on purpose whenever the generated output changes.
-const EXPECTED: &str = "sha256:d5b2f8e94c1e5e3116dd234074591c9ebee09baee76d42578a7f2951a9c493a6";
+const EXPECTED: &str = "sha256:c1c80d7135cfa978836adcbdaee0e837e434f426e20c19970cd74d350241d209";
 
 fn copy(from: &Path, to: &Path, edit: &dyn Fn(Vec<u8>) -> Vec<u8>) {
     fs::create_dir_all(to).unwrap();

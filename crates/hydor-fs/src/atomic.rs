@@ -58,6 +58,18 @@ pub(crate) fn replace(path: &Path, temp: &Path, text: &str) -> io::Result<()> {
     rename(temp, path)
 }
 
+/// Replaces a file of the user through a temporary one, with the permissions that it had.
+pub(crate) fn replace_kept(path: &Path, temp: &Path, text: &str) -> io::Result<()> {
+    match fs::remove_file(temp) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    write_temp(temp, path, text.as_bytes(), false)?;
+    rename(temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(temp);
+    })
+}
+
 /// Whether another program, such as an antivirus, may be holding the file for a moment. Windows
 /// says that access is denied, or that the file or a part of it is in use.
 pub(crate) fn is_busy(error: &io::Error) -> bool {

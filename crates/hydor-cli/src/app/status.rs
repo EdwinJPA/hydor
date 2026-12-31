@@ -81,7 +81,13 @@ pub(crate) fn situation(project: &Project, resource: &ResourceId) -> Situation {
         .filter(|blocker| blocker.resource == *resource)
         .peekable();
     if blockers.peek().is_some() {
-        return if blockers.all(|blocker| blocker.reason == BlockerReason::Drift) {
+        let is_drift = |reason: &BlockerReason| {
+            matches!(
+                reason,
+                BlockerReason::Drift | BlockerReason::EntryMissing(_)
+            )
+        };
+        return if blockers.all(|blocker| is_drift(&blocker.reason)) {
             Situation::Drift
         } else {
             Situation::Conflict

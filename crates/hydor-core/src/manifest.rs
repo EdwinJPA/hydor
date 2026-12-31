@@ -492,7 +492,7 @@ fn read_git(entry: &Entry, fields: &Fields<'_>, own: &mut Findings) -> Option<So
             own.push(
                 Diagnostic::error(
                     URL_WITH_CREDENTIALS,
-                    "la dirección del repositorio lleva una contraseña o un token",
+                    "la dirección del repositorio lleva una contraseña, un token o parámetros",
                     "quítala y deja que git use tus credenciales; si llegó a un repositorio, cámbiala",
                 )
                 .at(location.clone()),

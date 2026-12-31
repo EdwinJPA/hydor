@@ -68,7 +68,7 @@ pub(crate) fn run(place: &Place, check: bool, diff: bool) -> Outcome<Report> {
         .and_then(|manifest| prepare(place, manifest, &Force::default(), &mut sources));
     let mut outcome = match project {
         Ok(Checked { value, notes }) => {
-            let blockers = value.blockers();
+            let blockers = value.plan.explain_blockers();
             let exit = if !blockers.is_empty() {
                 Exit::Blocked
             } else if check && value.has_changes() {

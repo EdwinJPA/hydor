@@ -3,14 +3,12 @@
 use std::path::Path;
 
 use hydor_core::diagnostic::{Diagnostic, Diagnostics};
-use hydor_core::reconcile::{Blocker, Force, Plan};
-use hydor_core::state::Recovered;
+use hydor_core::reconcile::{Force, Plan};
 use hydor_core::trust::Approvals;
 use hydor_fs::apply::{Job, Stop, apply};
-use hydor_fs::approvals::ApprovalStore;
 use hydor_fs::store::{ProjectLock, STATE_FILE};
 
-use super::project::{Sources, prepare_clean};
+use super::project::{Cleaning, Sources, prepare_clean};
 use super::{Exit, Outcome, Place};
 
 /// Cleans the project in a folder. Neither the manifest nor the packs are needed.
@@ -22,9 +20,7 @@ pub(crate) fn run(place: &Place, force: bool) -> Outcome<Plan> {
 }
 
 fn locked(place: &Place, force: bool, sources: &mut Sources) -> Result<Outcome<Plan>, Diagnostics> {
-    let nothing = Plan {
-        targets: Vec::new(),
-    };
+    let nothing = Plan::default();
     if !place.root.join(STATE_FILE).exists() {
         return Ok(Outcome::finished(nothing, Vec::new(), Exit::Success));
     }
@@ -34,7 +30,7 @@ fn locked(place: &Place, force: bool, sources: &mut Sources) -> Result<Outcome<P
     };
     let lock = ProjectLock::acquire(&place.root)?;
     let result = prepare_clean(place, &force, sources).map(|prepared| match prepared {
-        Some((plan, recovered, store)) => finish(&place.root, plan, &recovered, &store),
+        Some(cleaning) => finish(&place.root, cleaning),
         None => Outcome::finished(nothing, Vec::new(), Exit::Success),
     });
     lock.release(&place.root);
@@ -42,31 +38,32 @@ fn locked(place: &Place, force: bool, sources: &mut Sources) -> Result<Outcome<P
 }
 
 /// If something fails, the plan of the result only has what was deleted.
-fn finish(
-    root: &Path,
-    mut plan: Plan,
-    recovered: &Recovered,
-    store: &ApprovalStore,
-) -> Outcome<Plan> {
-    let notes = plan.targets.iter().flat_map(|plan| &plan.notes);
-    let mut diagnostics: Vec<Diagnostic> = notes.cloned().collect();
+fn finish(root: &Path, cleaning: Cleaning) -> Outcome<Plan> {
+    let Cleaning {
+        mut plan,
+        recovered,
+        approvals,
+        git,
+    } = cleaning;
+    let mut diagnostics: Vec<Diagnostic> = plan.notes().cloned().collect();
     if plan.is_blocked() {
-        let blockers = plan.targets.iter().flat_map(|plan| &plan.blockers);
-        diagnostics.extend(blockers.map(Blocker::diagnostic));
+        diagnostics.extend(plan.explain_blockers());
         for change in plan.targets.iter_mut().flat_map(|plan| &mut plan.changes) {
             change.operations.clear();
         }
+        plan.blocks.edits.clear();
         return Outcome::finished(plan, diagnostics, Exit::Blocked);
     }
-    let is_empty = plan.targets.iter().all(|plan| plan.records.is_empty());
+    let is_empty = plan.targets.iter().all(|plan| plan.state.is_empty());
     let nobody = Approvals::default();
     let done = apply(Job {
         root,
+        git: git.as_ref(),
         plan: &plan,
         state: &recovered.state,
         temps: &recovered.temps,
         lock: None,
-        approvals: is_empty.then_some((store, &nobody)),
+        approvals: is_empty.then_some((&approvals, &nobody)),
     });
     match done {
         Ok(()) => Outcome::finished(plan, diagnostics, Exit::Success),
@@ -76,6 +73,7 @@ fn finish(
         }) => {
             let exit = Exit::of_failure(error.code);
             diagnostics.push(*error);
+            plan.blocks.edits.clear();
             for change in plan.targets.iter_mut().flat_map(|plan| &mut plan.changes) {
                 let operations = &mut change.operations;
                 operations.retain(|operation| completed.contains(operation.path()));

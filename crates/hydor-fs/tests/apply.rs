@@ -436,7 +436,9 @@ fn a_failure_keeps_what_was_registered_in_settings() {
     assert_eq!(failure(result).0.as_deref(), Some("out/s.json"));
     let state = project.state();
     let target = &state.targets["out"];
-    assert_eq!((target.json_entries.len(), target.json_keys.len()), (1, 1));
+    let hashes = target.json_entries.iter().chain(&target.json_keys);
+    let hashes: Vec<_> = hashes.map(|record| record.hash).collect();
+    assert_eq!(hashes, [hydor_core::json::hash(&"uno".into()); 2]);
     assert_eq!(state.created.json_containers.len(), 4);
     project.sync(&after).unwrap();
     let text = project.text("out/s.json").unwrap();

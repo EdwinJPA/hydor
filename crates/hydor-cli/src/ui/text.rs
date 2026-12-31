@@ -1,10 +1,12 @@
 //! Results as text.
 
+use hydor_core::blocks::BlockFile;
 use hydor_core::git::CommitId;
 use hydor_core::json::JsonEdit;
 use hydor_core::reconcile::{FileOp, Plan, TargetPlan};
 use hydor_core::trust::TrustRequest;
 
+use super::json::block_action;
 use super::style::{Color, paint, safe};
 use super::{diff, trust};
 use crate::app::plan;
@@ -34,6 +36,13 @@ fn summary(project: &Project, asks: bool, color: bool) -> String {
         changes += lines.iter().filter(|line| line.is_change).count();
         blocked += target.blockers.len();
     }
+    let blocks = block_lines(&project.plan);
+    if !blocks.is_empty() {
+        text.push_str("git\n");
+        text.push_str(&table(&blocks, color));
+    }
+    changes += project.plan.blocks.edits.len();
+    blocked += project.plan.blocks.blockers.len();
     let requests: Vec<&TrustRequest> = project.plan.requests().filter(|_| asks).collect();
     if !requests.is_empty() {
         text.push_str("\nNecesitan tu aprobación\n");
@@ -91,6 +100,7 @@ pub(crate) fn clean(plan: &Plan, color: bool) -> String {
             is_change: false,
         }));
     }
+    lines.extend(block_lines(plan));
     if lines.is_empty() {
         return "No hay nada que limpiar\n".to_owned();
     }
@@ -194,6 +204,29 @@ fn table(lines: &[Line], color: bool) -> String {
         format!("  {sign} {:width$}  {}\n", line.path, line.note)
     });
     lines.collect()
+}
+
+/// What happens to the blocks of Hydor in files of git.
+fn block_lines(plan: &Plan) -> Vec<Line> {
+    let edits = plan.blocks.edits.iter().map(|edit| {
+        let (sign, color) = match block_action(edit) {
+            "create" => ("+", Color::Green),
+            "delete" => ("-", Color::Red),
+            _ => ("~", Color::Yellow),
+        };
+        let note = match edit.block.file {
+            BlockFile::Exclude => "lo que git no muestra",
+            BlockFile::WorktreeInclude => "lo que se copia a un worktree nuevo",
+        };
+        Line {
+            path: edit.block.file.as_str().to_owned(),
+            sign,
+            color,
+            note: note.to_owned(),
+            is_change: true,
+        }
+    });
+    edits.collect()
 }
 
 fn lines(target: &TargetPlan) -> Vec<Line> {

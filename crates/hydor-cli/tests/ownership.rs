@@ -117,7 +117,7 @@ fn forged_journal_is_rejected() {
     let sandbox = synced();
     sandbox.write("project/src/main.rs", "mío\n");
     let journal = format!(
-        "\"pending\": {{\"dirs\": [], \"files\": [{{\"path\": \"{MAIN}\", \
+        "\"pending\": {{\"dirs\": [], \"blocks\": [], \"files\": [{{\"path\": \"{MAIN}\", \
          \"after\": null, \"temp\": \"src/main.rs\", \"target\": \"claude\", \"record\": null}}]}}"
     );
     let state = sandbox

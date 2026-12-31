@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::blocks::{BlockFile, BlockRecord, hash_of};
 use crate::diagnostic::{Code, Diagnostic, Diagnostics, Location, saturating_u32};
 use crate::document::SourceText;
 use crate::id::{ContentHash, RelPath, ResourceId};
@@ -30,6 +31,8 @@ pub struct State {
     pub targets: BTreeMap<String, TargetState>,
     /// What had to be created to hold it.
     pub created: Created,
+    /// Blocks in files that the user also edits.
+    pub blocks: Vec<BlockRecord>,
     /// What a `sync` was about to do when it stopped.
     pub pending: Option<Journal>,
 }
@@ -146,6 +149,20 @@ pub struct Journal {
     pub files: Vec<JournalFile>,
     /// Folders that it creates.
     pub dirs: BTreeSet<RelPath>,
+    /// Blocks that it changes.
+    pub blocks: Vec<JournalBlock>,
+}
+
+/// One block of a journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalBlock {
+    /// File.
+    pub file: BlockFile,
+    /// Name of the block.
+    pub id: String,
+    /// What is registered once it is done, if the block stays.
+    pub record: Option<BlockRecord>,
 }
 
 /// One file of a journal.
@@ -207,6 +224,7 @@ impl Default for State {
             schema_version: 1,
             targets: BTreeMap::new(),
             created: Created::default(),
+            blocks: Vec::new(),
             pending: None,
         }
     }
@@ -214,10 +232,15 @@ impl Default for State {
 
 impl State {
     /// State with these records.
-    pub fn new(targets: BTreeMap<String, TargetState>, created: Created) -> Self {
+    pub fn new(
+        targets: BTreeMap<String, TargetState>,
+        created: Created,
+        blocks: Vec<BlockRecord>,
+    ) -> Self {
         Self {
             targets,
             created,
+            blocks,
             ..Self::default()
         }
     }
@@ -402,6 +425,15 @@ impl State {
                 }
                 temps.extend(file.temp);
             }
+            for block in journal.blocks {
+                let text = observed.blocks.get(&block.file);
+                let found = text.and_then(|text| hash_of(text, &block.id));
+                if found == block.record.as_ref().map(|record| record.hash) {
+                    let is_same = |one: &BlockRecord| one.file == block.file && one.id == block.id;
+                    self.blocks.retain(|one| !is_same(one));
+                    self.blocks.extend(block.record);
+                }
+            }
             let created = journal.dirs.into_iter();
             let created = created.filter(|folder| folders.contains(folder));
             self.created.dirs.extend(created);
@@ -450,14 +482,16 @@ fn recover_json(
         let is_same = |a: &JsonRecord, b: &JsonRecord| {
             (&a.pointer, a.hash, &a.resource) == (&b.pointer, b.hash, &b.resource)
         };
-        let new = journal.entries.into_iter().filter(|new| {
+        let new = journal.entries.iter().filter(|new| {
             !old.iter().any(|old| is_same(old, new)) && count(&new.pointer, new.hash) > 0
         });
-        let new: Vec<JsonRecord> = new.collect();
+        let new: Vec<JsonRecord> = new.cloned().collect();
         let old = old.into_iter().filter(|old| {
             let mut before = journal.before.iter();
             let before = before.find(|one| one.pointer == old.pointer && one.hash == old.hash);
-            before.is_none_or(|before| count(&old.pointer, old.hash) >= before.count)
+            let left = count(&old.pointer, old.hash);
+            let is_wanted = journal.entries.contains(old);
+            before.is_none_or(|before| left >= before.count) || (is_wanted && left > 0)
         });
         entries.extend(old);
         entries.extend(new);
@@ -605,6 +639,7 @@ mod tests {
             pending: Some(Journal {
                 files: pending,
                 dirs: BTreeSet::from([path("out/new")]),
+                blocks: Vec::new(),
             }),
             ..State::default()
         }
@@ -808,6 +843,7 @@ mod tests {
         state.pending = Some(Journal {
             files: vec![journal],
             dirs: BTreeSet::new(),
+            blocks: Vec::new(),
         });
         state
     }
@@ -825,6 +861,7 @@ mod tests {
         let observed = Observed {
             files: BTreeMap::from([(path(SETTINGS), Observation::Present(hash(text)))]),
             json: BTreeMap::from([(path(SETTINGS), Ok(json))]),
+            ..Observed::default()
         };
         let recovered = state.recover(&observed, &BTreeSet::new());
         let target = recovered.state.targets["fake"].json_entries.clone();
@@ -921,6 +958,7 @@ mod tests {
             let observed = Observed {
                 files: BTreeMap::from([(path(SETTINGS), Observation::Present(hash("editado")))]),
                 json: BTreeMap::from([(path(SETTINGS), Ok(json))]),
+                ..Observed::default()
             };
             let recovered = state.recover(&observed, &BTreeSet::new());
             recovered.state.targets["fake"].json_keys.clone()
@@ -958,6 +996,26 @@ mod tests {
         let created = || editing(&[], std::slice::from_ref(&new));
         assert_eq!(found(created(), &["D"]), std::slice::from_ref(&new));
         assert_eq!(found(created(), &["mío"]), []);
+    }
+
+    #[test]
+    fn recovers_when_there_are_equal_entries() {
+        let (mine, other) = (entry("a", "Stop", "S"), entry("b", "Stop", "S"));
+        let removed = |old: &[JsonRecord], new: &[JsonRecord]| {
+            let mut state = editing(old, new);
+            let journal = &mut state.pending.as_mut().unwrap().files[0];
+            journal.json.as_mut().unwrap().before[0].count = 2;
+            state
+        };
+        let found = |state, entries: &[&str]| recovered(state, "editado", entries).0;
+        let state = || removed(std::slice::from_ref(&mine), &[]);
+        assert_eq!(found(state(), &["S"]), []);
+        assert_eq!(found(state(), &["S", "S"]), std::slice::from_ref(&mine));
+        let both = [mine.clone(), other.clone()];
+        let state = || removed(&both, std::slice::from_ref(&other));
+        assert_eq!(found(state(), &["S"]), std::slice::from_ref(&other));
+        assert_eq!(found(state(), &["S", "S"]), both);
+        assert_eq!(found(state(), &["mío"]), []);
     }
 
     #[test]

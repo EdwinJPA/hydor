@@ -39,7 +39,13 @@ pub(crate) fn render(plan: &Plan, replaced: &Replaced, color: bool) -> String {
         };
         format!("\n{destination}\n{body}")
     });
-    files.collect()
+    let blocks = plan.blocks.edits.iter().map(|edit| {
+        let old = edit.before.as_deref().unwrap_or_default();
+        let new = edit.after.text.as_deref().unwrap_or_default();
+        let body = lines(old, new, color);
+        format!("\n{}\n{body}", edit.block.file.as_str())
+    });
+    files.chain(blocks).collect()
 }
 
 fn lines(old: &str, new: &str, color: bool) -> String {

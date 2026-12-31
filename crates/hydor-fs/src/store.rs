@@ -23,6 +23,8 @@ const SYNC_FILE: &str = ".hydor/sync.lock";
 pub(crate) const STATE_TEMP: &str = ".hydor/state.tmp";
 /// Next lock, before it takes the place of the other one.
 pub(crate) const LOCK_TEMP: &str = ".hydor/lock.tmp";
+/// Next `.worktreeinclude`, before it takes the place of the other one.
+pub(crate) const BLOCK_TEMP: &str = ".hydor/block.tmp";
 /// Exact content of the packs.
 pub const LOCK_FILE: &str = "hydor.lock";
 
@@ -140,7 +142,10 @@ impl ProjectLock {
                 return Err(not_a_folder());
             }
             check_links(root, SYNC_FILE)?;
-            let file = match folder.and_then(|_| open(root)) {
+            let file = match folder.and_then(|_| {
+                fs::create_dir_all(root.join(FOLDER))?;
+                open(&root.join(SYNC_FILE))
+            }) {
                 Ok(file) => file,
                 Err(error) if was_removed(&error) => continue,
                 Err(error) if atomic::is_busy(&error) => {
@@ -170,26 +175,49 @@ impl ProjectLock {
         if root.join(STATE_FILE).exists() {
             return;
         }
-        for temp in [STATE_TEMP, LOCK_TEMP] {
+        for temp in [STATE_TEMP, LOCK_TEMP, BLOCK_TEMP] {
             let _ = fs::remove_file(root.join(temp));
         }
-        self.remove(&root.join(SYNC_FILE));
+        remove_lock(self.file, &root.join(SYNC_FILE));
         let _ = fs::remove_dir(root.join(FOLDER));
     }
+}
 
-    /// Whoever had already opened the file finds out that it was deleted.
-    #[cfg(unix)]
-    fn remove(self, file: &Path) {
-        let _ = fs::remove_file(file);
-        drop(self.file);
-    }
+/// Whoever had already opened the file finds out that it was deleted.
+#[cfg(unix)]
+fn remove_lock(lock: File, file: &Path) {
+    let _ = fs::remove_file(file);
+    drop(lock);
+}
 
-    /// It cannot be deleted while somebody has it open, so whoever takes it next keeps it.
-    #[cfg(not(unix))]
-    fn remove(self, file: &Path) {
-        drop(self.file);
-        let _ = fs::remove_file(file);
+/// It cannot be deleted while somebody has it open, so whoever takes it next keeps it.
+#[cfg(not(unix))]
+fn remove_lock(lock: File, file: &Path) {
+    drop(lock);
+    let _ = fs::remove_file(file);
+}
+
+/// Does something while nobody else can do the same. Others wait: it takes a moment.
+pub(crate) fn exclusively<T>(path: &Path, work: impl FnOnce() -> T) -> io::Result<T> {
+    let mut failure = io::Error::from(io::ErrorKind::ResourceBusy);
+    for _ in 0..ATTEMPTS * 10 {
+        match open(path) {
+            Ok(file) => match file.try_lock() {
+                Ok(()) if is_deleted(&file) => continue,
+                Ok(()) => {
+                    let result = work();
+                    remove_lock(file, path);
+                    return Ok(result);
+                }
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(error),
+            },
+            Err(error) if atomic::is_busy(&error) => failure = error,
+            Err(error) => return Err(error),
+        }
+        thread::sleep(PAUSE);
     }
+    Err(failure)
 }
 
 /// Whether another run removed the folder at the same time. If it could not be created because it
@@ -206,8 +234,7 @@ const ATTEMPTS: u32 = 20;
 /// Time between two of them.
 const PAUSE: Duration = Duration::from_millis(20);
 
-fn open(root: &Path) -> io::Result<File> {
-    fs::create_dir_all(root.join(FOLDER))?;
+fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).write(true);
     #[cfg(windows)]
@@ -216,7 +243,7 @@ fn open(root: &Path) -> io::Result<File> {
         const READ_AND_WRITE_BUT_NOT_DELETE: u32 = 1 | 2;
         options.share_mode(READ_AND_WRITE_BUT_NOT_DELETE);
     }
-    options.open(root.join(SYNC_FILE))
+    options.open(path)
 }
 
 #[cfg(unix)]

@@ -113,6 +113,22 @@ fn edited_server_is_drift() {
 }
 
 #[test]
+fn a_comment_in_a_server_is_not_lost() {
+    let sandbox = project();
+    assert_eq!(codes(&sandbox, &["sync", "--yes"]), DONE);
+    let text = sandbox.text(".mcp.json");
+    let commented = text.replace("\"command\"", "// \"timeout\": 30,\n      \"command\"");
+    sandbox.write("project/.mcp.json", &commented);
+    assert_eq!(codes(&sandbox, &["plan", "--check"]), DONE);
+    sandbox.write("pack/mcp/db.toml", SERVER.replace("srv", "otro"));
+    assert_eq!(codes(&sandbox, &["sync", "--yes"]), one(3, "fs.drift"));
+    assert_eq!(codes(&sandbox, &["clean"]), one(0, "fs.kept_edited"));
+    assert_eq!(sandbox.text(".mcp.json"), commented);
+    sandbox.write("pack/mcp/db.toml", SERVER);
+    assert_eq!(codes(&sandbox, &["sync"]), DONE);
+}
+
+#[test]
 fn a_new_address_asks_again() {
     let sandbox = Sandbox::new();
     let server = |host: &str| format!("[http]\nurl = \"https://{host}/mcp\"\n");

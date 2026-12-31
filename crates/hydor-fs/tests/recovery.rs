@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 
 use hydor_core::state::Origin;
 use hydor_fs::apply::Stop;
-use support::{Files, Project};
+use support::{EXCLUDED, Files, Project};
 
 const BEFORE: Files<'static> = &[
     ("out/same", "igual"),
@@ -41,6 +41,9 @@ const LATER: Files<'static> = &[
     ("out/s.json#/hooks/New", "tres"),
 ];
 
+const EXCLUDE: &str = ".git/info/exclude";
+const INCLUDE: &str = ".worktreeinclude";
+
 /// Settings of the user before Hydor.
 const SETTINGS: &str = "{\n    // mío\n    \"hooks\": {\n        \"Stop\": [\n            \"mío\"\n        ]\n    }\n}\n";
 
@@ -64,7 +67,7 @@ fn die(project: &Project, files: Files<'_>, steps: usize) -> bool {
 
 /// Project that died after `steps` steps, or nothing if it had time to finish.
 fn dead_after(steps: usize) -> Option<Project> {
-    let project = Project::new();
+    let project = Project::in_repository();
     project.write("out/mine", "mío");
     project.write("out/s.json", SETTINGS);
     project.sync(BEFORE).unwrap();
@@ -72,7 +75,7 @@ fn dead_after(steps: usize) -> Option<Project> {
 }
 
 fn recovers_with(files: Files<'_>) -> usize {
-    let expected = Project::new();
+    let expected = Project::in_repository();
     expected.write("out/mine", "mío");
     expected.write("out/s.json", SETTINGS);
     expected.sync(files).unwrap();
@@ -80,6 +83,13 @@ fn recovers_with(files: Files<'_>) -> usize {
     while let Some(project) = dead_after(steps) {
         project.sync(files).unwrap();
         assert_eq!(project.tree(), expected.tree(), "after {steps} steps");
+        for file in [EXCLUDE, INCLUDE] {
+            assert_eq!(
+                project.text(file),
+                expected.text(file),
+                "after {steps} steps"
+            );
+        }
         for (file, text) in files.iter().filter(|(file, _)| !file.contains('#')) {
             assert_eq!(
                 project.text(file).as_deref(),
@@ -111,6 +121,11 @@ fn recovers_with(files: Files<'_>) -> usize {
         assert_eq!(
             project.text("out/s.json").as_deref(),
             Some(SETTINGS),
+            "after {steps} steps"
+        );
+        assert_eq!(
+            project.text(EXCLUDE).as_deref(),
+            Some(EXCLUDED),
             "after {steps} steps"
         );
         steps += 1;
@@ -163,6 +178,12 @@ fn recovers_from_two_deaths() {
                     assert_eq!(
                         left,
                         ["out/", "out/mine", "out/s.json"],
+                        "{first} and {second} steps"
+                    );
+                    let excluded = project.text(EXCLUDE);
+                    assert_eq!(
+                        excluded.as_deref(),
+                        Some(EXCLUDED),
                         "{first} and {second} steps"
                     );
                     let settings = project.text("out/s.json");

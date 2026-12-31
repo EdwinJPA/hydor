@@ -33,32 +33,36 @@ pub(crate) enum Fate {
 
 /// Every decision about one array.
 pub(crate) struct Decision<'a> {
-    /// Each wanted entry, in the same order, and whether Hydor had registered one for it.
-    pub(crate) wanted: Vec<(Fate, bool)>,
+    /// Each wanted entry, in the same order.
+    pub(crate) wanted: Vec<Fate>,
     /// Rows A9 to A11: records that nobody wants, with the position of their entry if it is there.
     pub(crate) released: Vec<(&'a JsonRecord, Option<usize>)>,
     /// Entries that are not of Hydor.
     pub(crate) unowned: Vec<&'a Value>,
 }
 
-/// Compares the three sides of one array.
+/// Compares the three sides of one array. An entry that has something of the user inside, such as a
+/// comment, counts as edited unless it is as it should be.
 pub(crate) fn decide<'a>(
     wanted: &[Wanted<'_>],
     records: &[&'a JsonRecord],
     entries: &'a [Value],
+    has_more: &dyn Fn(usize) -> bool,
 ) -> Decision<'a> {
     let hashes: Vec<ContentHash> = entries.iter().map(json::hash).collect();
+    let values: Vec<ContentHash> = wanted.iter().map(|one| json::hash(one.value)).collect();
+    let is_edited = |index: usize| has_more(index) && !values.contains(&hashes[index]);
     let mut is_free = vec![true; entries.len()];
     let mut take = |hash: &ContentHash| {
         let mut positions = hashes.iter().enumerate();
-        let found = positions.find(|(index, found)| is_free[*index] && *found == hash);
+        let found = positions
+            .find(|(index, found)| is_free[*index] && *found == hash && !is_edited(*index));
         found.map(|(index, _)| {
             is_free[index] = false;
             index
         })
     };
     let places: Vec<Option<usize>> = records.iter().map(|record| take(&record.hash)).collect();
-    let values: Vec<ContentHash> = wanted.iter().map(|one| json::hash(one.value)).collect();
     let pairs = pair(wanted, &values, records);
 
     let mut fates = Vec::new();
@@ -87,10 +91,7 @@ pub(crate) fn decide<'a>(
     let released = records.iter().enumerate();
     let released = released.filter(|(index, _)| !pairs.contains(&Some(*index)));
     Decision {
-        wanted: fates
-            .into_iter()
-            .zip(pairs.iter().map(Option::is_some))
-            .collect(),
+        wanted: fates,
         released: released
             .map(|(index, record)| (*record, places[index]))
             .collect(),
@@ -149,8 +150,11 @@ mod tests {
     /// Fates, what is released as `text@position` and what is not of Hydor.
     type Found = (Vec<Fate>, Vec<String>, Vec<String>);
 
+    /// An entry that ends in `*` has a comment inside.
     fn run(wanted: &[(&str, &str)], records: &[JsonRecord], entries: &[&str]) -> Found {
-        let entries: Vec<Value> = entries.iter().map(|text| json!(text)).collect();
+        let has_more = |index: usize| entries[index].ends_with('*');
+        let values = entries.iter().map(|text| json!(text.trim_end_matches('*')));
+        let values: Vec<Value> = values.collect();
         let owned: Vec<_> = wanted
             .iter()
             .map(|(owner, text)| (id(owner), json!(text)))
@@ -159,7 +163,7 @@ mod tests {
             .iter()
             .map(|(resource, value)| Wanted { resource, value });
         let records: Vec<&JsonRecord> = records.iter().collect();
-        let decision = decide(&wanted.collect::<Vec<_>>(), &records, &entries);
+        let decision = decide(&wanted.collect::<Vec<_>>(), &records, &values, &has_more);
         let released = decision.released.iter().map(|(record, index)| {
             let index = index.map_or_else(|| "-".to_owned(), |index| index.to_string());
             format!("{}@{index}", record.resource.name)
@@ -168,11 +172,7 @@ mod tests {
             .unowned
             .iter()
             .map(|value| value.as_str().unwrap().to_owned());
-        (
-            decision.wanted.into_iter().map(|(fate, _)| fate).collect(),
-            released.collect(),
-            unowned.collect(),
-        )
+        (decision.wanted, released.collect(), unowned.collect())
     }
 
     fn fate(records: &[JsonRecord], entries: &[&str]) -> Fate {
@@ -280,6 +280,22 @@ mod tests {
         let (_, released, unowned) = run(&[], &records, &["x", "T", "S"]);
         assert_eq!(released, ["a@2", "b@1", "c@-"]);
         assert_eq!(unowned, ["x"]);
+    }
+
+    #[test]
+    fn an_entry_with_a_comment_counts_as_edited() {
+        assert_eq!(fate(&[record("a", "D", MINE)], &["D*"]), Fate::Keep(MINE));
+        assert_eq!(fate(&[], &["D*"]), Fate::Adopt);
+        assert_eq!(fate(&[record("a", "S", MINE)], &["S*"]), Fate::Missing);
+        assert_eq!(
+            fate(&[record("a", "S", MINE)], &["D", "S*"]),
+            Fate::Keep(FOUND)
+        );
+        let (_, released, unowned) = run(&[], &[record("a", "S", MINE)], &["S*"]);
+        assert_eq!(
+            (released, unowned),
+            (vec!["a@-".to_owned()], vec!["S".to_owned()])
+        );
     }
 
     #[test]

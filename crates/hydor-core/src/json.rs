@@ -138,6 +138,8 @@ pub struct JsonFile {
     pub keys: BTreeMap<JsonPointer, Value>,
     /// Those arrays, and the objects above them and above the keys, that exist.
     pub containers: BTreeSet<JsonPointer>,
+    /// Keys, or entries of an array with their position, where somebody wrote a comment.
+    pub commented: BTreeSet<(JsonPointer, Option<usize>)>,
 }
 
 impl JsonFile {

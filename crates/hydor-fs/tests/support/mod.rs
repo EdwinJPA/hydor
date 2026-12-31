@@ -10,6 +10,7 @@ use std::fs;
 use std::ops::ControlFlow;
 use std::path::Path;
 
+use hydor_core::blocks::Blocks;
 use hydor_core::diagnostic::{Checked, Diagnostics, Location};
 use hydor_core::document::SourceText;
 use hydor_core::id::{Name, RelPath, ResourceId, ResourceKind, TargetId};
@@ -21,6 +22,8 @@ use hydor_core::state::{Recovered, State};
 use hydor_core::target::{Artifact, Content, DesiredState, Target, Visibility};
 use hydor_core::trust::Approvals;
 use hydor_fs::apply::{Job, Stop, apply_until};
+use hydor_fs::blocks::read_blocks;
+use hydor_fs::git_layout::{GitLayout, git_layout};
 use hydor_fs::observe::{existing_folders, observe, observe_json};
 use hydor_fs::store::{STATE_FILE, read};
 use tempfile::TempDir;
@@ -85,6 +88,9 @@ pub fn desired(files: Files<'_>) -> DesiredState {
     DesiredState::new("test", artifacts.collect(), BTreeMap::new()).unwrap()
 }
 
+/// What the user ignores, without a line break at the end.
+pub const EXCLUDED: &str = "mío";
+
 pub struct Project {
     pub folder: TempDir,
 }
@@ -93,6 +99,7 @@ pub struct Project {
 pub struct Prepared {
     pub plan: Plan,
     recovered: Recovered,
+    git: Option<GitLayout>,
 }
 
 impl Project {
@@ -100,6 +107,15 @@ impl Project {
         Self {
             folder: tempfile::tempdir().unwrap(),
         }
+    }
+
+    /// Project in a repository where the user already ignores something.
+    pub fn in_repository() -> Self {
+        let project = Self::new();
+        project.write(".git/HEAD", "ref: refs/heads/main\n");
+        project.write(".git/info/exclude", EXCLUDED);
+        fs::create_dir(project.root().join(".git/objects")).unwrap();
+        project
     }
 
     pub fn root(&self) -> &Path {
@@ -131,6 +147,11 @@ impl Project {
         let state = self.state();
         let mut observed = observe(self.root(), state.pending_paths()).unwrap();
         observe_json(self.root(), &mut observed, state.pending_places()).unwrap();
+        let git = git_layout(self.root());
+        let texts = read_blocks(self.root(), git.as_ref()).into_iter();
+        observed.blocks = texts
+            .filter_map(|(file, text)| Some((file, text.unwrap()?)))
+            .collect();
         let folders = state.pending.iter().flat_map(|journal| &journal.dirs);
         let folders = existing_folders(self.root(), folders).unwrap();
         let recovered = state.recover(&observed, &folders);
@@ -153,9 +174,7 @@ impl Project {
         let places = places.chain(known.places());
         observe_json(self.root(), &mut observed, places).unwrap();
         let current = Current {
-            records: &known.files,
-            keys: &known.json_keys,
-            entries: &known.json_entries,
+            known: &known,
             folders: &recovered.state.created.dirs,
             temps: &recovered.temps,
             observed: &observed,
@@ -163,10 +182,30 @@ impl Project {
             force: &Force::default(),
             approvals: &Approvals::default(),
         };
-        let plan = Plan {
-            targets: vec![reconcile(TargetId::new("out"), &desired, current)],
+        let target = reconcile(TargetId::new("out"), &desired, current);
+        let private = desired.artifacts().iter();
+        let private = private.map(|artifact| (&artifact.resource, &artifact.path));
+        let known = known
+            .files
+            .iter()
+            .map(|(path, record)| (&record.resource, path));
+        let blocks = Blocks {
+            repository: git.as_ref().map(|git| &git.repository),
+            private: &private.collect(),
+            known: &known.collect(),
+            registered: &recovered.state.blocks,
+            has_state: !target.state.is_empty(),
         };
-        Prepared { plan, recovered }
+        let blocks = blocks.plan(&read_blocks(self.root(), git.as_ref()));
+        let plan = Plan {
+            targets: vec![target],
+            blocks,
+        };
+        Prepared {
+            plan,
+            recovered,
+            git,
+        }
     }
 
     pub fn apply(
@@ -176,6 +215,7 @@ impl Project {
     ) -> Result<(), Stop> {
         let job = Job {
             root: self.root(),
+            git: prepared.git.as_ref(),
             plan: &prepared.plan,
             state: &prepared.recovered.state,
             temps: &prepared.recovered.temps,
@@ -209,7 +249,10 @@ impl Project {
         }
         let mut found = BTreeSet::new();
         visit(self.root(), self.root(), &mut found);
-        found.retain(|name| !name.starts_with(".hydor/") && name != "hydor.lock");
+        found.retain(|name| {
+            let is_own = name.starts_with(".hydor/") || name == "hydor.lock";
+            !is_own && !name.starts_with(".git/")
+        });
         found
     }
 }

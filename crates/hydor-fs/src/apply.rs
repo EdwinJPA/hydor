@@ -1,20 +1,21 @@
 //! Applies a plan so that it can stop at any point and be repeated.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
+use hydor_core::blocks::BlockRecord;
 use hydor_core::diagnostic::Diagnostic;
 use hydor_core::id::{ContentHash, RelPath};
 use hydor_core::json::{self, JsonEdit, JsonPlace, JsonPointer};
 use hydor_core::reconcile::{FileOp, Observation, PLAN_CHANGED, Plan, TargetPlan};
 use hydor_core::state::{
-    Container, Created, Journal, JournalFile, JournalJson, JsonRecord, Occurrences, State,
-    TargetState, temp_name,
+    Container, Created, Journal, JournalBlock, JournalFile, JournalJson, JsonRecord, Occurrences,
+    State, TargetState, temp_name,
 };
 
 use hydor_core::trust::Approvals;
@@ -22,6 +23,8 @@ use tracing::debug;
 
 use crate::approvals::ApprovalStore;
 use crate::atomic;
+use crate::blocks::write_block;
+use crate::git_layout::GitLayout;
 use crate::json_edit;
 use crate::observe::{existing_folders, io_error, observe};
 use crate::store::{FOLDER, STATE_FILE, STATE_TEMP, check_folder, write_error, write_lock};
@@ -31,6 +34,8 @@ use crate::store::{FOLDER, STATE_FILE, STATE_TEMP, check_folder, write_error, wr
 pub struct Job<'a> {
     /// Root of the project.
     pub root: &'a Path,
+    /// Repository that holds it, if there is one.
+    pub git: Option<&'a GitLayout>,
     /// What to do. It must have no blockers.
     pub plan: &'a Plan,
     /// What Hydor registered before.
@@ -142,6 +147,8 @@ struct Steps<'a> {
     /// Folders that must be created, from the root.
     folders: BTreeSet<RelPath>,
     completed: Cell<usize>,
+    /// What is registered about each block that was changed so far, in the order of the plan.
+    blocks: RefCell<Vec<Option<BlockRecord>>>,
 }
 
 impl<'a> Steps<'a> {
@@ -188,6 +195,7 @@ impl<'a> Steps<'a> {
             created: BTreeSet::new(),
             folders: BTreeSet::new(),
             completed: Cell::new(0),
+            blocks: RefCell::default(),
         };
         steps.remove_old_temps()?;
         steps.remove_folders(&job.state.created.dirs, &job.state.targets)?;
@@ -222,7 +230,8 @@ impl<'a> Steps<'a> {
     }
 
     fn run(&self, checkpoint: &mut dyn FnMut() -> ControlFlow<()>) -> Result<(), Stop> {
-        if !self.files.is_empty() {
+        let edits = &self.job.plan.blocks.edits;
+        if !(self.files.is_empty() && edits.is_empty()) {
             self.save(&self.journal())?;
             step(checkpoint)?;
         }
@@ -257,6 +266,13 @@ impl<'a> Steps<'a> {
                 self.completed.set(self.completed.get() + 1);
                 step(checkpoint)?;
             }
+        }
+        for edit in edits {
+            let record = write_block(self.job.root, self.job.git, &edit.block);
+            let record = record.map_err(|error| failed(None, error))?;
+            debug!("escrito {}", edit.block.file.as_str());
+            self.blocks.borrow_mut().push(record);
+            step(checkpoint)?;
         }
         self.save(&self.partial_state())?;
         step(checkpoint)
@@ -329,14 +345,8 @@ impl<'a> Steps<'a> {
 
     /// Records of every target once the plan is applied.
     fn final_targets(&self) -> BTreeMap<String, TargetState> {
-        let plans = self.job.plan.targets.iter().map(|plan| {
-            let state = TargetState {
-                files: plan.records.clone(),
-                json_keys: plan.keys.clone(),
-                json_entries: plan.entries.clone(),
-            };
-            (plan.target.to_string(), state)
-        });
+        let plans = self.job.plan.targets.iter();
+        let plans = plans.map(|plan| (plan.target.to_string(), plan.state.clone()));
         let mut targets = self.job.state.targets.clone();
         targets.extend(plans);
         targets
@@ -386,14 +396,31 @@ impl<'a> Steps<'a> {
             dirs: created.collect(),
             json_containers: containers,
         };
-        State::new(targets, created)
+        State::new(targets, created, self.blocks())
+    }
+
+    /// Blocks registered with what has been completed so far.
+    fn blocks(&self) -> Vec<BlockRecord> {
+        let plan = &self.job.plan.blocks;
+        let mut blocks = plan.records.clone();
+        let done = self.blocks.borrow();
+        for (index, edit) in plan.edits.iter().enumerate() {
+            let is_same =
+                |one: &&BlockRecord| one.file == edit.block.file && one.id == edit.block.id;
+            let old = self.job.state.blocks.iter().find(is_same);
+            let record = done.get(index).map_or(old, Option::as_ref);
+            blocks.retain(|one| !is_same(&one));
+            blocks.extend(record.cloned());
+        }
+        blocks.sort_by(|a, b| (a.file, &a.id).cmp(&(b.file, &b.id)));
+        blocks
     }
 
     fn journal(&self) -> State {
         let files = self.files.iter().map(|file| {
             let after = file.after.as_ref();
             let is_whole = file.json.is_none();
-            let record = file.plan.records.get(file.path);
+            let record = file.plan.state.files.get(file.path);
             JournalFile {
                 path: file.path.clone(),
                 after: after.map(|(bytes, _)| ContentHash::of(bytes)),
@@ -407,17 +434,24 @@ impl<'a> Steps<'a> {
                         records.cloned().collect()
                     };
                     JournalJson {
-                        keys: in_file(&file.plan.keys),
-                        entries: in_file(&file.plan.entries),
+                        keys: in_file(&file.plan.state.json_keys),
+                        entries: in_file(&file.plan.state.json_entries),
                         before: before.clone(),
                         containers: containers.clone(),
                     }
                 }),
             }
         });
+        let blocks = self.job.plan.blocks.edits.iter();
+        let blocks = blocks.map(|edit| JournalBlock {
+            file: edit.block.file,
+            id: edit.block.id.clone(),
+            record: edit.after.record.clone(),
+        });
         let journal = Journal {
             files: files.collect(),
             dirs: self.folders.clone(),
+            blocks: blocks.collect(),
         };
         let mut state = self.job.state.clone();
         state.created.dirs.clone_from(&self.created);
