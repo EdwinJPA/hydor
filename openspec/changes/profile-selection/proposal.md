@@ -15,7 +15,7 @@ Un pack de equipo trae más de lo que necesita cada proyecto. Sin perfiles, usar
 
 ## Context
 
-- **Files:** `crates/hydor-core/src/manifest.rs`, `crates/hydor-core/src/select/`, `crates/hydor-cli/src/args.rs`, `crates/hydor-cli/src/app/status.rs`
+- **Files:** `crates/hydor-core/src/manifest.rs`, `crates/hydor-core/src/{profile,select}.rs`, `crates/hydor-cli/src/args.rs`, `crates/hydor-cli/src/app/status.rs`
 - **Stack skill:** `rust-developer`
 - **Gates:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test --workspace --all-features`; `cargo doc --workspace --no-deps` con `RUSTDOCFLAGS="-D warnings"`; `cargo deny check`. Definidas por `workspace-foundation` en `.github/workflows/check.yml`
 - **Origin:** incremento `shareable-projects`, slice S8, de `docs/architecture/roadmap.md`
@@ -23,6 +23,8 @@ Un pack de equipo trae más de lo que necesita cada proyecto. Sin perfiles, usar
 ## Decisions
 
 - Forma de los patrones, precedencia y errores: publicadas en `docs/specs/manifest.md`.
+- Códigos nuevos: `manifest.invalid_pattern`, `manifest.unknown_profile`, `validate.excluded_ref`, `validate.unmatched_pattern`.
+- Los patrones sin coincidencias solo se comprueban en el perfil activo; los mal escritos, en todos.
 - Otro agente revisa el diff al terminar: sí (`hydor-architecture/grill-me.md`, Q4).
 
 ## Acceptance

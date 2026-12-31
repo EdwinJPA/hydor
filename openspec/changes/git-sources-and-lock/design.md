@@ -10,10 +10,11 @@
 
 | Module | Responsibility | May depend on |
 | --- | --- | --- |
-| `hydor-core::manifest` | `Source::Git`, `GitRef`, URL | `id` |
+| `hydor-core::git` | `GitUrl`, `GitRef`, `CommitId`: qué se acepta, sin ejecutar nada | `id` |
+| `hydor-core::manifest` | `Source::Git` | `git` |
 | `hydor-source::git` | Trait `Git` y `SystemGit` | `hydor-core` |
 | `hydor-source::cache` | `git/` y `trees/`, bloqueos y verificación | `hydor-core` |
-| `hydor-source::resolve` | Manifiesto y lock → packs y lock nuevo | `git`, `cache` |
+| `hydor-source::resolve` | Una fuente y su entrada del lock → pack y entrada nueva | `git`, `cache` |
 | `hydor-cli::app::update` | Resolver de nuevo y escribir el lock | `resolve` |
 
 ## Interfaces
@@ -23,22 +24,24 @@ pub enum Source { Path { path: String }, Git { url: GitUrl, reference: GitRef, s
 pub enum GitRef { Tag(String), Rev(String), Branch(String) }
 
 pub trait Git {
-    fn resolve(&self, url: &GitUrl, reference: &GitRef) -> Result<CommitId, GitError>;
-    fn fetch(&self, repo: &Path, url: &GitUrl, commit: &CommitId, reference: &GitRef) -> Result<(), GitError>;
-    fn list(&self, repo: &Path, commit: &CommitId, subdir: Option<&RelPath>) -> Result<Vec<TreeEntry>, GitError>;
-    fn read(&self, repo: &Path, entries: &[TreeEntry]) -> Result<Vec<Vec<u8>>, GitError>;
+    fn find(&self, url: &GitUrl, reference: &GitRef) -> Result<Option<CommitId>, GitError>;
+    fn expand(&self, repo: &Path, url: &GitUrl, commit: &str) -> Result<Option<CommitId>, GitError>;
+    fn fetch(&self, repo: &Path, url: &GitUrl, commit: &CommitId) -> Result<(), GitError>;
+    fn read_pack(&self, repo: &Path, commit: &CommitId, subdir: Option<&RelPath>, label: &str, limits: &Limits) -> Result<Result<PackTree, Diagnostics>, GitError>;
 }
 
-pub enum ResolveMode { Locked, Update(Option<Name>) }
-pub fn resolve(manifest: &Manifest, lock: Option<&Lock>, mode: ResolveMode, cache: &Cache, git: &dyn Git) -> Result<Checked<Resolved>, Diagnostics>;
-pub struct Resolved { pub packs: Vec<(Name, PackTree)>, pub lock: Lock }
+pub struct GitSource<'a> { pub name: &'a Name, pub url: &'a GitUrl, pub reference: &'a GitRef, pub subdir: Option<&'a RelPath>, pub label: &'a str, pub location: &'a Location }
+impl GitSource<'_> {
+    pub fn resolve(&self, locked: Option<&LockedPack>, cache: &Cache, git: &dyn Git) -> Result<(PackTree, LockedPack), Diagnostics>;
+    pub fn latest(&self, git: &dyn Git) -> Result<CommitId, Diagnostic>;
+}
 ```
 
 Órdenes de git, siempre con `Command` y argumentos separados:
 
 - `git init --bare --template= <repo>`
 - `git ls-remote -- <url> <refs>`; un tag anotado se resuelve a su commit con `^{}`
-- `git fetch --no-tags --depth 1 -- <url> <commit>`; si el servidor lo rechaza, `git fetch --no-tags -- <url> <ref>` y se comprueba que el commit existe
+- `git fetch --no-tags --depth 1 -- <url> <commit>`; si el servidor lo rechaza, todas las ramas y los tags, sin límite de profundidad, y se comprueba que el commit existe
 - `git ls-tree -r -z -l <commit> -- <carpetas>`; con `subdir`, delante de cada carpeta
 - `git cat-file --batch`
 
@@ -87,6 +90,8 @@ Ninguna nueva. Git 2.31 o posterior.
 
 ## Decisions
 
+- `resolve` trabaja con una fuente cada vez: `sync` pasa la entrada del lock y `update` no pasa ninguna. Así no hace falta un modo aparte, y los `path` siguen el mismo recorrido en `app::project`.
+- Las pruebas de `hydor-source` usan repositorios reales en carpetas temporales. Los nombres que el sistema no admite se crean con `git fast-import`, que no los escribe en disco.
 - La caché de árboles evita git en el camino habitual: en Windows, crear un proceso cuesta decenas de milisegundos.
 - `perf_plan` es una prueba ignorada por defecto que `check.yml` ejecuta en release en Linux y Windows, no un `criterion`: hay un umbral que cumplir, no una curva que estudiar.
 

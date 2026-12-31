@@ -4,22 +4,22 @@
 
 | Spec / scenario | Level | Test |
 | --- | --- | --- |
-| source-resolution / Fijar la versión | integration | `hydor-source/tests/resolve.rs`: `moved_tag_keeps_locked_commit`, `changed_tag_resolves_only_that_source`, `branch_stays_locked` |
-| source-resolution / Actualizar a propósito | e2e | `hydor-cli/tests/update.rs`: `update_changes_only_named_entry`, `rejects_unknown_pack` |
-| source-resolution / Contenido verificado | integration | `hydor-source/tests/cache.rs`: `rebuilds_altered_tree`, `rejects_altered_lock_hash` |
+| source-resolution / Fijar la versión | integration | `hydor-source/tests/resolve.rs`: `moved_tag_keeps_locked_commit`, `branch_stays_locked`; `hydor-cli/tests/git_sources.rs`: `sync_fixes_the_version`, `changed_tag_resolves_only_that_source` |
+| source-resolution / Actualizar a propósito | e2e | `hydor-cli/tests/git_sources.rs`: `update_changes_only_named_entry`, `rejects_unknown_pack` |
+| source-resolution / Contenido verificado | integration | `hydor-source/tests/resolve.rs`: `rebuilds_altered_tree`, `rejects_altered_lock_hash` |
 | source-resolution / Mismos bytes | integration | `hydor-source/tests/git.rs`: `attributes_and_autocrlf_do_not_change_hash` |
-| source-resolution / Fuentes no confiables | integration | `hydor-source/tests/git.rs`: `rejects_symlink_entry`, `rejects_submodule_entry`, `rejects_lfs_pointer`; `hydor-core/src/manifest.rs`: `rejects_dangerous_urls` |
-| source-resolution / Fallos comprensibles | integration | `hydor-source/tests/resolve.rs`: `reports_missing_commit`, `reports_missing_git` |
-| source-resolution / Sin conexión | e2e | `hydor-cli/tests/offline.rs`: `cached_plan_runs_no_git`, con un `git` falso en `PATH` que falla si se ejecuta |
-| project-manifest / Fuentes git | unit | `hydor-core/src/manifest.rs`: `rejects_two_references`, `hides_credentials_in_error`, `accepts_scp_style_url`, `rejects_plain_http` |
+| source-resolution / Fuentes no confiables | integration | `hydor-source/tests/git.rs`: `rejects_symlink_entry`, `rejects_submodule_entry`, `rejects_lfs_pointer`; `hydor-core/src/git.rs`: `rejects_dangerous_urls` |
+| source-resolution / Fallos comprensibles | integration | `hydor-source/tests/resolve.rs`: `reports_missing_commit`, `reports_what_fails` |
+| source-resolution / Sin conexión | e2e | `hydor-cli/tests/git_sources.rs`: `cached_plan_runs_no_git`, con un `PATH` sin `git` |
+| project-manifest / Fuentes git | unit | `hydor-core/src/manifest.rs`: `rejects_two_references`, `hides_credentials_in_error`; `src/git.rs`: `accepts_encrypted_and_local_addresses`, `rejects_secrets_in_the_address` |
 
 ## NFRs
 
 | NFR | Measurement | Threshold |
 | --- | --- | --- |
-| NFR-1 | `attributes_and_autocrlf_do_not_change_hash`, y el pack `reference` desde git y desde `path` | Mismo hash |
+| NFR-1 | `attributes_and_autocrlf_do_not_change_hash`, y `reads_the_same_bytes_as_a_folder` | Mismo hash |
 | NFR-8 | `perf_plan` en `check.yml`, Linux y Windows | Mediana < 500 ms |
-| NFR-14 | `git_only_receives_manifest_urls`, con un `git` falso que registra sus argumentos | 0 URL ajenas |
+| NFR-14 | `git_only_receives_manifest_urls`, sobre las órdenes que muestra `-vv` | 0 URL ajenas |
 
 ## Contract tests
 
@@ -27,7 +27,7 @@
 | --- | --- | --- |
 | Ejemplo completo de `docs/specs/manifest.md` | consumer | `hydor-core/tests/docs.rs`: `documented_manifest_parses` |
 | Ejemplo de `hydor.lock` | provider | `hydor-core/tests/docs.rs`: `documented_lock_round_trips`, ya con fuentes git |
-| `--json` de `update` | provider | `hydor-cli/tests/json.rs`: `update_matches_documented_shape` |
+| `--json` de `update` | provider | `hydor-cli/tests/git_sources.rs`: `update_changes_only_named_entry` |
 
 ## Migration tests
 
@@ -43,7 +43,7 @@ N/A.
 ## Doubles and fixtures
 
 - `TestRepo`: crea repositorios en una carpeta temporal con `GIT_CONFIG_GLOBAL` vacío; las URL son `file://`.
-- El único doble es el `git` falso de `cached_plan_runs_no_git` y `git_only_receives_manifest_urls`.
+- Sin dobles: donde no debe ejecutarse git, no hay `git` en `PATH`.
 
 ## Acceptance
 

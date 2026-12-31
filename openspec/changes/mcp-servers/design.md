@@ -36,11 +36,12 @@ pub struct Destination { pub path: RelPath, pub pointer: Option<JsonPointer> }
 - `Setting` usa `Template`, la secuencia de partes de los hooks, en vez del `ValueRef` de ADR-0007: es la misma idea y evita dos tipos iguales.
 - `may_edit` recibe un `JsonPlace`: un state falsificado no puede registrar como clave el arreglo `/hooks/Stop`, que es de todos.
 - Nombres sensibles: los de `docs/architecture/ir.md`.
+- El editor de JSON se llevaría con la última clave el comentario que tenga detrás en la misma línea. En ese caso la clave se marca y se corta del texto, y el comentario se queda.
 - `VAR` cumple `^[A-Za-z_][A-Za-z0-9_]*$`.
 
 ## Errors
 
-Códigos nuevos: `pack.invalid_transport`, `pack.invalid_url`, `pack.invalid_env_name`, `validate.insecure_url`, `pack.unsupported_placeholder`, `validate.literal_secret`, `target.claude.literal_placeholder_in_mcp`. `Diagnostic` gana `hides_source`: todo lo que se dice de un archivo de `mcp/` da la posición sin mostrar la línea, porque un error de sintaxis también enseñaría el secreto que tiene al lado.
+Códigos nuevos: `pack.invalid_transport`, `pack.invalid_url`, `pack.invalid_env_name`, `validate.insecure_url`, `pack.unsupported_placeholder`, `validate.literal_secret`, `target.claude.literal_placeholder_in_mcp`, `target.claude.invalid_argument_name`. `Diagnostic` gana `hides_source`: todo lo que se dice de un archivo de `mcp/` da la posición sin mostrar la línea, porque un error de sintaxis también enseñaría el secreto que tiene al lado.
 
 ## Data
 

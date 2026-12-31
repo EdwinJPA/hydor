@@ -2,10 +2,10 @@
 
 ## 1. Change
 
-- [ ] 1.1 Escribir las pruebas de `select/profile.rs` (`includes_then_excludes`, `empty_include_means_all`, `matches_kind_across_packs`, `rejects_partial_wildcard`, `reports_unmatched_pattern`); fallan
-- [ ] 1.2 Implementar `Pattern`, `Profile` y la selección entre `link` y `validate`; pasan
-- [ ] 1.3 Escribir `excluded_reference_does_not_move` en `select/validate.rs` y las pruebas de `hydor-cli/tests/profile.rs` (`profile_option_overrides_manifest`, `leaving_profile_removes_skill`, `status_lists_not_included`); fallan
-- [ ] 1.4 Implementar `validate.excluded_ref`, `--profile` y `included` en `status`; pasan, y el mensaje coincide con el ejemplo de `docs/specs/cli.md`
+- [x] 1.1 Escribir las pruebas de `profile.rs` (`includes_then_excludes`, `empty_include_means_all`, `matches_kind_across_packs`, `rejects_partial_wildcard`, `reports_unmatched_pattern`); fallan
+- [x] 1.2 Implementar `Pattern`, `Profile` y la selección, entre resolver las referencias y comprobar los nombres; pasan
+- [x] 1.3 Escribir `excluded_reference_does_not_move` en `select.rs` y las pruebas de `hydor-cli/tests/profile.rs` (`profile_option_overrides_manifest`, `leaving_profile_removes_skill`, `status_lists_not_included`); fallan
+- [x] 1.4 Implementar `validate.excluded_ref`, `--profile` y `included` en `status`; pasan, y el mensaje coincide con el ejemplo de `docs/specs/cli.md`
 
 ## 2. Validation
 
