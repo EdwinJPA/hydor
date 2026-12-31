@@ -165,6 +165,7 @@ pub fn run_with_env(folder: &Path, args: &[&str], data: &Path, env: &[(&str, &st
         .current_dir(folder)
         .env("HYDOR_DATA_DIR", data)
         .env("HYDOR_CACHE_DIR", data.join("cache"))
+        .env("HYDOR_CONFIG_DIR", data.join("config"))
         .envs(NO_GIT_CONFIG)
         .envs(env.iter().copied())
         .env_remove("NO_COLOR")

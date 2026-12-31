@@ -64,7 +64,7 @@ impl Replaced {
 /// Plans the project in a folder.
 pub(crate) fn run(place: &Place, check: bool, diff: bool) -> Outcome<Report> {
     let mut sources = Sources::default();
-    let project = read_manifest(&place.root, &mut sources)
+    let project = read_manifest(place, &mut sources)
         .and_then(|manifest| prepare(place, manifest, &Force::default(), &mut sources));
     let mut outcome = match project {
         Ok(Checked { value, notes }) => {

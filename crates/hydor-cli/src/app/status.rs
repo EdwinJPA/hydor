@@ -51,7 +51,7 @@ fn read(
     check_updates: bool,
     sources: &mut Sources,
 ) -> Result<(Report, Vec<Diagnostic>), Diagnostics> {
-    let manifest = read_manifest(&place.root, sources)?;
+    let manifest = read_manifest(place, sources)?;
     let packs = manifest.value.sources.clone();
     let project = prepare(place, manifest, &Force::default(), sources)?;
     let mut notes = project.notes;

@@ -3,6 +3,8 @@ source: crates/hydor-cli/tests/codes.rs
 expression: "declared.join(\"\\n\")"
 ---
 cli.invalid_data_folder
+cli.invalid_name
+cli.missing_reference
 cli.unknown_destination
 cli.unknown_resource
 cli.usage

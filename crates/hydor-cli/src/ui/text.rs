@@ -9,8 +9,9 @@ use hydor_core::trust::TrustRequest;
 use super::json::block_action;
 use super::style::{Color, paint, safe};
 use super::{diff, trust};
+use crate::app::add;
 use crate::app::plan;
-use crate::app::project::Project;
+use crate::app::project::{MANIFEST_FILE, Project};
 use crate::app::status::{self, Situation, situation};
 use crate::app::sync::Report;
 use crate::app::update;
@@ -150,6 +151,24 @@ pub(crate) fn status(report: &status::Report, color: bool) -> String {
     for resource in project.excluded.keys() {
         text.push_str(&format!("  {:12}  {resource}\n", "no incluido"));
     }
+    text
+}
+
+/// What to do after creating the manifest.
+pub(crate) fn init() -> String {
+    format!(
+        "{MANIFEST_FILE} creado\n\nAñade un pack:\n  hydor add ../mi-pack\n  hydor add https://example.com/mi-pack.git --tag v1.0.0\n"
+    )
+}
+
+/// Pack that was added and what it brings.
+pub(crate) fn add(report: &add::Report, _color: bool) -> String {
+    let source = safe(&report.source);
+    let mut text = format!("{} añadido a {MANIFEST_FILE}: {source}\n", report.name);
+    for resource in &report.resources {
+        text.push_str(&format!("  {resource}\n"));
+    }
+    text.push_str("\nMira qué cambia con `hydor plan` y aplícalo con `hydor sync`\n");
     text
 }
 

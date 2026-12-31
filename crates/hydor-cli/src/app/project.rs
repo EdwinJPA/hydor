@@ -1,17 +1,18 @@
 //! Everything that a command needs to know about a project, read without changing it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use hydor_core::blocks::{BlockPlan, Blocks};
 use hydor_core::diagnostic::{Checked, Diagnostic, Diagnostics, Findings, Location};
 use hydor_core::document::SourceText;
-use hydor_core::git::CommitId;
+use hydor_core::git::{CommitId, GitUrl};
 use hydor_core::id::{Name, RelPath, ResourceId};
 use hydor_core::ir::Ir;
 use hydor_core::lock::{Lock, LockedPack};
-use hydor_core::manifest::{self, Manifest, Source, TargetOptions, parse_manifest};
+use hydor_core::manifest::{self, Layers, Manifest, Source, TargetOptions, load_manifest};
 use hydor_core::pack::{self, Limits, PackInfo, PackTree, parse_pack};
 use hydor_core::reconcile::{Current, Force, Mode, Plan, TargetPlan, reconcile};
 use hydor_core::select::{Selection, assemble};
@@ -21,19 +22,24 @@ use hydor_core::trust::Approvals;
 use hydor_fs::approvals::ApprovalStore;
 use hydor_fs::blocks::read_blocks;
 use hydor_fs::git_layout::{GitLayout, git_layout};
-use hydor_fs::observe::{existing_folders, observe, observe_json};
+use hydor_fs::observe::{IO, existing_folders, observe, observe_json};
 use hydor_fs::store::{LOCK_FILE, STATE_FILE, read};
 use hydor_source::cache::Cache;
 use hydor_source::git::SystemGit;
 use hydor_source::path::read_path_pack;
-use hydor_source::resolve::GitSource;
+use hydor_source::resolve::{self, GitSource};
 use hydor_target_claude::ClaudeTarget;
 use tracing::info;
 
 use super::Place;
 use crate::INVALID_DATA_FOLDER;
 
-const MANIFEST_FILE: &str = "hydor.toml";
+pub(crate) use hydor_fs::store::MANIFEST_FILE;
+
+/// What a person changes only in this copy of the project.
+const LOCAL_FILE: &str = "hydor.local.toml";
+/// What a person changes in every project, in the folder with their configuration.
+const USER_FILE: &str = "config.toml";
 /// Most bytes of all the packs of a project, which are read into memory.
 const MAX_PROJECT_BYTES: u64 = 200 * 1024 * 1024;
 const TARGETS: &[&dyn Target] = &[&ClaudeTarget];
@@ -88,6 +94,11 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
+    /// Keeps a pack whose files the diagnostics could name.
+    pub(crate) fn keep_pack(&mut self, pack: PackTree) {
+        self.packs.push(pack);
+    }
+
     /// Text of the files that some diagnostics point to.
     pub(crate) fn texts(&self, diagnostics: &[Diagnostic]) -> BTreeMap<String, String> {
         let mut texts = BTreeMap::new();
@@ -118,33 +129,66 @@ impl Project {
     }
 }
 
-/// Reads the manifest of a project.
+/// Reads the manifest of a project, with what the user changes of it.
 pub(crate) fn read_manifest(
-    root: &Path,
+    place: &Place,
     sources: &mut Sources,
 ) -> Result<Checked<Manifest>, Diagnostics> {
-    let bytes = read(root, MANIFEST_FILE)?.ok_or_else(|| {
+    let root = &place.root;
+    let project = read(root, MANIFEST_FILE)?.ok_or_else(|| {
         Diagnostic::error(
             manifest::NOT_FOUND,
             format!("no hay `{MANIFEST_FILE}` en `{}`", root.display()),
-            "créalo o indica la raíz del proyecto con `--project <ruta>`",
+            "créalo con `hydor init` o indica la raíz del proyecto con `--project <ruta>`",
         )
     })?;
+    let local = read(root, LOCAL_FILE)?;
+    let layers = Layers {
+        user: read_user_layer(place)?,
+        project: as_text(MANIFEST_FILE, project)?,
+        local: local.map(|bytes| as_text(LOCAL_FILE, bytes)).transpose()?,
+    };
+    let known = TARGETS.iter().map(|target| target.id());
+    let manifest = load_manifest(&layers, &known.collect::<BTreeSet<_>>());
+    let personal = [layers.user, layers.local].into_iter().flatten();
+    for layer in personal {
+        info!("se usa también `{}`", layer.file);
+        sources.texts.push(layer);
+    }
+    sources.texts.push(layers.project);
+    manifest
+}
+
+/// Reads what the user configures for every project. It can be a link: it is their own file.
+fn read_user_layer(place: &Place) -> Result<Option<SourceText>, Diagnostic> {
+    if place.config.is_none() {
+        return Ok(None);
+    }
+    let file = own_folder(place.config.as_ref(), "HYDOR_CONFIG_DIR")?.join(USER_FILE);
+    let shown = file.to_string_lossy().replace('\\', "/");
+    match std::fs::read(&file) {
+        Ok(bytes) => as_text(&shown, bytes).map(Some),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Diagnostic::error(
+            IO,
+            format!("no se puede leer `{shown}`: {error}"),
+            "comprueba sus permisos",
+        )),
+    }
+}
+
+fn as_text(file: &str, bytes: Vec<u8>) -> Result<SourceText, Diagnostic> {
     let text = String::from_utf8(bytes).map_err(|_| {
         Diagnostic::error(
             manifest::INVALID_TOML,
-            format!("`{MANIFEST_FILE}` no es UTF-8"),
+            format!("`{file}` no es UTF-8"),
             "guárdalo con codificación UTF-8",
         )
     })?;
-    let source = SourceText {
-        file: MANIFEST_FILE.to_owned(),
+    Ok(SourceText {
+        file: file.to_owned(),
         text: text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned(),
-    };
-    let known = TARGETS.iter().map(|target| target.id());
-    let manifest = parse_manifest(&source, &known.collect::<BTreeSet<_>>());
-    sources.texts.push(source);
-    manifest
+    })
 }
 
 /// Plan that removes everything that Hydor generated, or nothing if there is no state.
@@ -264,7 +308,8 @@ fn keep<T>(findings: &mut Findings, checked: Checked<T>) -> T {
     checked.value
 }
 
-fn read_text(root: &Path, file: &str) -> Result<Option<SourceText>, Diagnostic> {
+/// Reads a file of the project as text, if it exists.
+pub(crate) fn read_text(root: &Path, file: &str) -> Result<Option<SourceText>, Diagnostic> {
     let bytes = read(root, file)?;
     Ok(bytes.map(|bytes| SourceText {
         file: file.to_owned(),
@@ -443,6 +488,15 @@ pub(crate) fn latest_commit(
     }
 }
 
+/// Tags to propose to somebody who does not know which version to use.
+pub(crate) fn last_tags(place: &Place, url: &GitUrl) -> Vec<String> {
+    let folder = own_folder(place.cache.as_ref(), "HYDOR_CACHE_DIR");
+    folder.map_or_else(
+        |_| Vec::new(),
+        |folder| resolve::last_tags(url, &Cache::new(folder), &git(place)),
+    )
+}
+
 /// `git` of the system. It only asks for passwords if there is somebody to answer.
 fn git(place: &Place) -> SystemGit {
     let git = SystemGit::default();
@@ -540,6 +594,7 @@ fn plan_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hydor_core::manifest::parse_manifest;
     use std::fs;
 
     #[test]
@@ -562,6 +617,7 @@ mod tests {
             root: folder.path().to_owned(),
             data: None,
             cache: None,
+            config: None,
             has_person: false,
             profile: None,
         };

@@ -1,0 +1,9 @@
+---
+source: crates/hydor-cli/tests/setup.rs
+expression: run.stdout
+---
+hydor.toml creado
+
+Añade un pack:
+  hydor add ../mi-pack
+  hydor add https://example.com/mi-pack.git --tag v1.0.0

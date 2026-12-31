@@ -14,8 +14,9 @@ use hydor_core::trust::{TrustReason, TrustRequest};
 use serde::Serialize;
 
 use crate::app::Outcome;
+use crate::app::add;
 use crate::app::plan::{self, Replaced};
-use crate::app::project::Project;
+use crate::app::project::{MANIFEST_FILE, Project};
 use crate::app::status::{self, Situation, situation};
 use crate::app::sync::Report;
 use crate::app::update;
@@ -422,6 +423,36 @@ pub(crate) fn sync(report: &Report) -> SyncView {
         plan: plan_view(&report.project, None),
         applied: report.applied,
         failed_at: report.failed_at,
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct InitView {
+    path: &'static str,
+}
+
+/// Result of `hydor init`.
+pub(crate) fn init() -> InitView {
+    InitView {
+        path: MANIFEST_FILE,
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct AddView {
+    name: String,
+    source: String,
+    commit: Option<String>,
+    resources: Vec<String>,
+}
+
+/// Result of `hydor add`.
+pub(crate) fn add(report: &add::Report) -> AddView {
+    AddView {
+        name: report.name.to_string(),
+        source: report.source.clone(),
+        commit: report.commit.as_ref().map(ToString::to_string),
+        resources: report.resources.iter().map(ToString::to_string).collect(),
     }
 }
 

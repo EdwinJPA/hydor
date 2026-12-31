@@ -42,7 +42,7 @@ pub(crate) fn run(place: &Place, pack: Option<&str>) -> Outcome<Report> {
 }
 
 fn locked(place: &Place, pack: Option<&str>, sources: &mut Sources) -> Result<Report, Diagnostics> {
-    let manifest = read_manifest(&place.root, sources)?.value;
+    let manifest = read_manifest(place, sources)?.value;
     if let Some(pack) = pack
         && !manifest.sources.keys().any(|name| name.as_str() == pack)
     {

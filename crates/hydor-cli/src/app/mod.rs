@@ -1,6 +1,8 @@
 //! Use cases: one per command. They neither print nor ask.
 
+pub(crate) mod add;
 pub(crate) mod clean;
+pub(crate) mod init;
 pub(crate) mod plan;
 pub(crate) mod project;
 pub(crate) mod status;
@@ -22,6 +24,8 @@ pub(crate) struct Place {
     pub(crate) data: Option<PathBuf>,
     /// Where Hydor keeps what it downloads, if there is such a folder.
     pub(crate) cache: Option<PathBuf>,
+    /// Where the user keeps what they change in every project, if there is such a folder.
+    pub(crate) config: Option<PathBuf>,
     /// Whether git can ask the user for a password.
     pub(crate) has_person: bool,
     /// Profile to use instead of the one of the manifest.

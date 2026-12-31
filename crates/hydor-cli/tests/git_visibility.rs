@@ -293,9 +293,8 @@ fn works_without_git() {
 fn a_shared_list_is_not_hidden() {
     let sandbox = project();
     sandbox.write(INCLUDE, ".env\n");
-    sandbox.commit("project");
     assert_eq!(codes(&sandbox, &["sync", "--yes"]), DONE);
-    let expected = ["?? .mcp.json", "?? hydor.lock", "M .worktreeinclude"];
+    let expected = ["?? .mcp.json", "?? .worktreeinclude", "?? hydor.lock"];
     let mut found = status(&sandbox, "project");
     found.sort();
     assert_eq!(found, expected);
@@ -400,4 +399,38 @@ fn many_worktrees_share_the_file() {
     let info = Path::new(EXCLUDE).parent().unwrap();
     let left = fs::read_dir(sandbox.path(info.to_str().unwrap())).unwrap();
     assert_eq!(left.count(), 1);
+}
+
+#[test]
+fn a_list_without_repository_is_left_alone() {
+    let sandbox = Sandbox::with_skill();
+    let text = "# >>> hydor .\n/.claude/rules/a.md\n# <<< hydor .\n";
+    sandbox.write(INCLUDE, text);
+    assert_eq!(codes(&sandbox, &["sync"]), DONE);
+    assert_eq!(sandbox.text(".worktreeinclude"), text);
+    assert_eq!(codes(&sandbox, &["clean"]), DONE);
+    assert_eq!(sandbox.text(".worktreeinclude"), text);
+}
+
+#[test]
+fn a_clone_without_state_is_up_to_date() {
+    let sandbox = Sandbox::with_skill();
+    assert_eq!(codes(&sandbox, &["sync"]), DONE);
+    assert_eq!(codes(&sandbox, &["clean"]), DONE);
+    commit_all(&sandbox, "project");
+    assert_eq!(codes(&sandbox, &["plan", "--check"]), DONE);
+}
+
+#[test]
+fn a_blocked_clean_changes_nothing() {
+    let sandbox = project();
+    assert_eq!(codes(&sandbox, &["sync", "--yes"]), DONE);
+    let broken = fs::read_to_string(sandbox.path(EXCLUDE)).unwrap() + "# >>> hydor .\n";
+    sandbox.write(EXCLUDE, broken);
+    let before = sandbox.contents();
+    let run = sandbox.run(&["clean", "--json"]);
+    assert_eq!(found(&run), one(3, "fs.broken_block"));
+    let data = json!({"removed": [], "kept": [], "blocks": []});
+    assert_eq!(run.json()["data"], data);
+    assert_eq!(sandbox.contents(), before);
 }

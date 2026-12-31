@@ -25,6 +25,10 @@ pub const USAGE: Code = Code::new("cli.usage");
 pub const UNKNOWN_DESTINATION: Code = Code::new("cli.unknown_destination");
 /// `--approve` names something that is not a resource of the project.
 pub const UNKNOWN_RESOURCE: Code = Code::new("cli.unknown_resource");
+/// A repository is added without saying which version.
+pub const MISSING_REFERENCE: Code = Code::new("cli.missing_reference");
+/// A pack cannot have the name of its folder or repository.
+pub const INVALID_NAME: Code = Code::new("cli.invalid_name");
 /// There is no folder for the data of the user.
 pub const INVALID_DATA_FOLDER: Code = Code::new("cli.invalid_data_folder");
 
@@ -33,6 +37,8 @@ pub const CODES: &[Code] = &[
     USAGE,
     UNKNOWN_DESTINATION,
     UNKNOWN_RESOURCE,
+    MISSING_REFERENCE,
+    INVALID_NAME,
     INVALID_DATA_FOLDER,
 ];
 
@@ -78,10 +84,22 @@ fn run_command(cli: &Cli) -> io::Result<u8> {
             "HYDOR_CACHE_DIR",
             usual.as_ref().map(BaseStrategy::cache_dir),
         ),
+        config: own_folder(
+            "HYDOR_CONFIG_DIR",
+            usual.as_ref().map(BaseStrategy::config_dir),
+        ),
         has_person,
         profile: cli.profile.clone(),
     };
     match &cli.command {
+        Command::Init => {
+            let outcome = app::init::run(place);
+            shown.print(&outcome, |()| ui::json::init(), |(), _| ui::text::init())
+        }
+        Command::Add(options) => {
+            let outcome = app::add::run(place, &options.request());
+            shown.print(&outcome, ui::json::add, ui::text::add)
+        }
         Command::Plan(options) => {
             let outcome = app::plan::run(place, options.check, options.diff);
             shown.print(&outcome, ui::json::plan, ui::text::plan)

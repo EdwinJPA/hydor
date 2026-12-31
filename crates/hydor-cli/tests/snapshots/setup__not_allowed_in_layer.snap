@@ -1,0 +1,11 @@
+---
+source: crates/hydor-cli/tests/setup.rs
+expression: run.stderr
+---
+error: `sources` solo puede estar en `hydor.toml`
+  ┌─ hydor.local.toml:2:2
+  │
+2 │ [sources]
+  │  ^
+  │
+  = ayuda: aquí solo valen `profile` y las opciones de `[targets.*]`: lo demás es igual para todo el equipo

@@ -1,0 +1,8 @@
+---
+source: crates/hydor-cli/tests/setup.rs
+expression: run.stdout
+---
+pack añadido a hydor.toml: path+../pack
+  pack:skill/review
+
+Mira qué cambia con `hydor plan` y aplícalo con `hydor sync`

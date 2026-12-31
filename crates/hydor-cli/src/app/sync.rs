@@ -56,7 +56,7 @@ fn locked(
     sources: &mut Sources,
 ) -> Result<Outcome<Report>, Diagnostics> {
     let force = read_force(options.force)?;
-    let manifest = read_manifest(&place.root, sources)?;
+    let manifest = read_manifest(place, sources)?;
     let lock = ProjectLock::acquire(&place.root)?;
     let result = prepare(place, manifest, &force, sources).and_then(|project| {
         check_force(&force, &project.value)?;
@@ -237,6 +237,7 @@ mod tests {
             root: root.clone(),
             data: Some(folder.path().join("data")),
             cache: None,
+            config: None,
             has_person: false,
             profile: None,
         };

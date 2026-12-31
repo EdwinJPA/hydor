@@ -4,10 +4,11 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
 use hydor_core::diagnostic::Diagnostic;
 
 use crate::USAGE;
+use crate::app::add::Request;
 
 const HELP: &str = "{about}\n\nUso: {usage}\n\n{all-args}\n";
 
@@ -27,6 +28,7 @@ const HELP: &str = "{about}\n\nUso: {usage}\n\n{all-args}\n";
 pub(crate) struct Cli {
     /// Raíz del proyecto; por defecto, el directorio actual
     #[arg(
+        display_order = 100,
         long,
         global = true,
         value_name = "RUTA",
@@ -35,22 +37,22 @@ pub(crate) struct Cli {
     )]
     pub(crate) project: PathBuf,
     /// Usa este perfil en lugar del que dice hydor.toml
-    #[arg(long, global = true, value_name = "NOMBRE")]
+    #[arg(display_order = 101, long, global = true, value_name = "NOMBRE")]
     pub(crate) profile: Option<String>,
     /// Salida para otras herramientas
-    #[arg(long, global = true)]
+    #[arg(display_order = 102, long, global = true)]
     pub(crate) json: bool,
     /// Sin colores
-    #[arg(long, global = true)]
+    #[arg(display_order = 103, long, global = true)]
     pub(crate) no_color: bool,
     /// Muestra las etapas; con -vv, también cada operación
-    #[arg(short, long, global = true, action = ArgAction::Count)]
+    #[arg(display_order = 104, short, long, global = true, action = ArgAction::Count)]
     pub(crate) verbose: u8,
     /// Muestra esta ayuda
-    #[arg(short, long, global = true, action = ArgAction::Help)]
+    #[arg(display_order = 105, short, long, global = true, action = ArgAction::Help)]
     help: Option<bool>,
     /// Muestra la versión
-    #[arg(short = 'V', long, action = ArgAction::Version)]
+    #[arg(display_order = 106, short = 'V', long, action = ArgAction::Version)]
     version: Option<bool>,
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -58,6 +60,12 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Crea un hydor.toml mínimo
+    #[command(help_template = HELP, override_usage = "hydor init [OPCIONES]", next_help_heading = "Opciones")]
+    Init,
+    /// Comprueba un pack y lo añade a hydor.toml
+    #[command(help_template = HELP, override_usage = "hydor add [OPCIONES] <FUENTE>", next_help_heading = "Opciones")]
+    Add(AddArgs),
     /// Muestra qué cambiaría, sin escribir nada
     #[command(help_template = HELP, override_usage = "hydor plan [OPCIONES]", next_help_heading = "Opciones")]
     Plan(PlanArgs),
@@ -75,17 +83,60 @@ pub(crate) enum Command {
     Clean(CleanArgs),
 }
 
-const COMMANDS: &[&str] = &["plan", "sync", "status", "update", "clean"];
+const COMMANDS: &[&str] = &["init", "add", "plan", "sync", "status", "update", "clean"];
 
 impl Command {
     /// Name as the user writes it.
     pub(crate) fn name(&self) -> &'static str {
         match self {
+            Self::Init => "init",
+            Self::Add(_) => "add",
             Self::Plan(_) => "plan",
             Self::Sync(_) => "sync",
             Self::Status(_) => "status",
             Self::Update(_) => "update",
             Self::Clean(_) => "clean",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("version").multiple(false))]
+pub(crate) struct AddArgs {
+    /// Carpeta del pack, o dirección de su repositorio git
+    #[arg(value_name = "FUENTE", help_heading = "Argumentos")]
+    source: String,
+    /// Nombre del pack en este proyecto; por defecto, el de la carpeta o el repositorio
+    #[arg(long, value_name = "NOMBRE")]
+    name: Option<String>,
+    /// Tag del repositorio
+    #[arg(long, value_name = "TAG", group = "version")]
+    tag: Option<String>,
+    /// Commit del repositorio
+    #[arg(long, value_name = "COMMIT", group = "version")]
+    rev: Option<String>,
+    /// Rama del repositorio
+    #[arg(long, value_name = "RAMA", group = "version")]
+    branch: Option<String>,
+    /// Carpeta del pack dentro del repositorio
+    #[arg(long, value_name = "CARPETA")]
+    subdir: Option<String>,
+}
+
+impl AddArgs {
+    /// Pack that the user wants.
+    pub(crate) fn request(&self) -> Request {
+        let versions = [
+            ("tag", &self.tag),
+            ("rev", &self.rev),
+            ("branch", &self.branch),
+        ];
+        let mut versions = versions.into_iter();
+        Request {
+            source: self.source.clone(),
+            name: self.name.clone(),
+            reference: versions.find_map(|(key, value)| Some((key, value.clone()?))),
+            subdir: self.subdir.clone(),
         }
     }
 }
