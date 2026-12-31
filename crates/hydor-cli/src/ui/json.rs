@@ -3,6 +3,7 @@
 use std::io;
 
 use hydor_core::diagnostic::{Diagnostic, Severity};
+use hydor_core::id::is_invisible;
 use hydor_core::reconcile::{Action, Blocker, Change, FileOp, KeptReason, Plan, TargetPlan};
 use serde::Serialize;
 
@@ -165,9 +166,24 @@ pub(crate) fn envelope<T, V: Serialize>(
         data,
         diagnostics: outcome.diagnostics.iter().map(diagnostic_view).collect(),
     };
-    let mut text = serde_json::to_string_pretty(&envelope)?;
-    text.push('\n');
-    Ok(text)
+    let text = serde_json::to_string_pretty(&envelope)?;
+    Ok(escape_hidden(&text) + "\n")
+}
+
+/// Escapes what a terminal would hide. It only appears inside strings, where both forms are equal.
+fn escape_hidden(json: &str) -> String {
+    let mut text = String::with_capacity(json.len());
+    for character in json.chars() {
+        if is_invisible(character) || (character.is_control() && character != '\n') {
+            let mut units = [0; 2];
+            for unit in character.encode_utf16(&mut units) {
+                text.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            text.push(character);
+        }
+    }
+    text
 }
 
 fn diagnostic_view(found: &Diagnostic) -> DiagnosticView<'_> {
