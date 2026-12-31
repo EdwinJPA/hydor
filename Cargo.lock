@@ -278,6 +278,12 @@ dependencies = [
 [[package]]
 name = "hydor-target-claude"
 version = "0.1.0"
+dependencies = [
+ "hydor-core",
+ "proptest",
+ "serde-saphyr",
+ "serde_json",
+]
 
 [[package]]
 name = "indexmap"
