@@ -266,6 +266,10 @@ version = "0.1.0"
 [[package]]
 name = "hydor-source"
 version = "0.1.0"
+dependencies = [
+ "hydor-core",
+ "tempfile",
+]
 
 [[package]]
 name = "hydor-target-claude"

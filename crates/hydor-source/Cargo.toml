@@ -8,3 +8,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+hydor-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
