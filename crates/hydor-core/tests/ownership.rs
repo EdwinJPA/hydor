@@ -5,13 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hydor_core::diagnostic::Location;
 use hydor_core::id::{ContentHash, Name, RelPath, ResourceId, ResourceKind, TargetId};
+use hydor_core::json::{self, JsonEdit, JsonFile, JsonPointer};
 use hydor_core::reconcile::{
     BlockReason, Current, FileOp, Force, Mode, Observation, Observed, reconcile,
 };
-use hydor_core::state::{Origin, Record};
-use hydor_core::target::{Artifact, DesiredState, Visibility};
+use hydor_core::state::{JsonRecord, Origin, Record};
+use hydor_core::target::{Artifact, Content, DesiredState, Visibility};
 use hydor_core::trust::Approvals;
 use proptest::prelude::*;
+use serde_json::Value;
 
 const PATHS: [&str; 6] = ["out/a", "out/a/c", "out/b", "out/d/e", "out/d/f", "out/d"];
 const OWNERS: [&str; 2] = ["one", "two"];
@@ -109,8 +111,10 @@ impl Project {
                 visibility: Visibility::Private,
                 source: Location::start("p"),
                 path: path.clone(),
-                bytes: vec![*text],
-                executable: false,
+                content: Content::File {
+                    bytes: vec![*text],
+                    executable: false,
+                },
             };
             wanted.insert(path, artifact);
         }
@@ -120,9 +124,12 @@ impl Project {
         let paths = paths.chain(self.records.keys());
         let observed = Observed {
             files: paths.map(|path| (path.clone(), self.look(path))).collect(),
+            ..Observed::default()
         };
         let current = Current {
             records: &self.records,
+            keys: &[],
+            entries: &[],
             folders: &self.folders,
             temps: &[],
             observed: &observed,
@@ -162,8 +169,154 @@ impl Project {
     }
 }
 
+/// A step in a project whose user and packs share one array of a JSON file.
+#[derive(Debug, Clone)]
+enum EntryStep {
+    Add(u8),
+    Remove(usize),
+    Change(usize, u8),
+    Forget,
+    Sync(Vec<(usize, u8)>),
+    Clean,
+}
+
+fn entry_step() -> impl Strategy<Value = EntryStep> {
+    let wanted = prop::collection::vec((0..OWNERS.len(), 0_u8..4), 0..3);
+    prop_oneof![
+        3 => (0_u8..6).prop_map(EntryStep::Add),
+        2 => (0_usize..4).prop_map(EntryStep::Remove),
+        2 => ((0_usize..4), 0_u8..6).prop_map(|(index, text)| EntryStep::Change(index, text)),
+        1 => Just(EntryStep::Forget),
+        6 => wanted.prop_map(EntryStep::Sync),
+        2 => Just(EntryStep::Clean),
+    ]
+}
+
+#[derive(Default)]
+struct Shared {
+    entries: Vec<Value>,
+    records: Vec<JsonRecord>,
+}
+
+impl Shared {
+    /// How many entries equal to a value there are and how many of them are registered.
+    fn count(&self, value: &Value) -> (usize, usize) {
+        let entries = self.entries.iter().filter(|entry| *entry == value).count();
+        let hash = json::hash(value);
+        let records = self.records.iter().filter(|record| record.hash == hash);
+        (entries, records.count().min(entries))
+    }
+
+    fn run(&mut self, wanted: &[(usize, u8)], mode: Mode) {
+        let file = RelPath::parse("s.json").unwrap();
+        let array = JsonPointer::new(["x"]);
+        let wanted: BTreeMap<usize, u8> = wanted.iter().copied().collect();
+        let artifacts = wanted.into_iter().map(|(owner, text)| Artifact {
+            resource: ResourceId {
+                pack: Name::parse("p").unwrap(),
+                kind: ResourceKind::Hook,
+                name: Name::parse(OWNERS[owner]).unwrap(),
+            },
+            visibility: Visibility::Private,
+            source: Location::start("p"),
+            path: file.clone(),
+            content: Content::JsonEntry {
+                array: array.clone(),
+                value: text.into(),
+            },
+        });
+        let desired = DesiredState::new("test", artifacts.collect(), BTreeMap::new()).unwrap();
+        let content = JsonFile {
+            arrays: BTreeMap::from([(array, self.entries.clone())]),
+            ..JsonFile::default()
+        };
+        let observed = Observed {
+            files: BTreeMap::from([(file.clone(), Observation::Present(ContentHash::of(b"")))]),
+            json: BTreeMap::from([(file, Ok(content))]),
+        };
+        let current = Current {
+            records: &BTreeMap::new(),
+            keys: &[],
+            entries: &self.records,
+            folders: &BTreeSet::new(),
+            temps: &[],
+            observed: &observed,
+            mode,
+            force: &Force::default(),
+            approvals: &Approvals::default(),
+        };
+        let plan = reconcile(TargetId::new("test"), &desired, current);
+        if !plan.blockers.is_empty() {
+            return;
+        }
+        let mut kept: Vec<Option<Value>> = self.entries.iter().cloned().map(Some).collect();
+        let mut added = Vec::new();
+        for operation in plan.changes.iter().flat_map(|change| &change.operations) {
+            let FileOp::EditJson { edit, .. } = operation else {
+                unreachable!("there are no whole files")
+            };
+            match edit {
+                JsonEdit::Insert(value) => added.push(value.clone()),
+                JsonEdit::Replace { index, old, value } => {
+                    assert_eq!(kept[*index].as_ref().map(json::hash), Some(*old));
+                    kept[*index] = Some(value.clone());
+                }
+                JsonEdit::Remove { index, old } => {
+                    assert_eq!(kept[*index].as_ref().map(json::hash), Some(*old));
+                    kept[*index] = None;
+                }
+                JsonEdit::Set { .. } | JsonEdit::Unset { .. } => unreachable!("there are no keys"),
+            }
+        }
+        self.entries = kept.into_iter().flatten().chain(added).collect();
+        self.records = plan.entries;
+        for record in &self.records {
+            let is_there = self
+                .entries
+                .iter()
+                .any(|entry| json::hash(entry) == record.hash);
+            assert!(is_there || mode == Mode::Clean, "{record:?}");
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
+
+    #[test]
+    fn foreign_entries_survive(steps in prop::collection::vec(entry_step(), 1..14)) {
+        let mut project = Shared::default();
+        for step in &steps {
+            let values: Vec<Value> = (0_u8..6).map(Value::from).collect();
+            let foreign: Vec<usize> = values
+                .iter()
+                .map(|value| {
+                    let (entries, records) = project.count(value);
+                    entries - records
+                })
+                .collect();
+            match step {
+                EntryStep::Add(text) => project.entries.push((*text).into()),
+                EntryStep::Remove(index) if *index < project.entries.len() => {
+                    project.entries.remove(*index);
+                }
+                EntryStep::Change(index, text) if *index < project.entries.len() => {
+                    project.entries[*index] = (*text).into();
+                }
+                EntryStep::Forget => project.records.clear(),
+                EntryStep::Remove(_) | EntryStep::Change(..) => {}
+                EntryStep::Sync(_) | EntryStep::Clean => {
+                    match step {
+                        EntryStep::Sync(wanted) => project.run(wanted, Mode::Sync),
+                        _ => project.run(&[], Mode::Clean),
+                    }
+                    for (value, before) in values.iter().zip(foreign) {
+                        prop_assert!(project.count(value).0 >= before, "{value} was lost");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn foreign_content_survives(steps in prop::collection::vec(step(), 1..14)) {

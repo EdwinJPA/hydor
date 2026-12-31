@@ -19,9 +19,17 @@ pub(crate) fn render(plan: &Plan, replaced: &Replaced, color: bool) -> String {
     let changes = plan.targets.iter().flat_map(|plan| &plan.changes);
     let operations = changes.flat_map(|change| &change.operations);
     let files = operations.map(|operation| {
-        let path = operation.path();
-        let old = replaced.get(path).map_or(&[][..], Vec::as_slice);
+        let destination = operation.destination();
+        let entry = replaced.entry(operation);
+        let files = &replaced.files;
+        let old = match operation {
+            FileOp::EditJson { .. } => entry.0.as_deref().unwrap_or_default().as_bytes(),
+            FileOp::Write { path, .. } | FileOp::Delete { path, .. } => {
+                files.get(path).map_or(&[][..], Vec::as_slice)
+            }
+        };
         let new = match operation {
+            FileOp::EditJson { .. } => entry.1.as_deref().unwrap_or_default().as_bytes(),
             FileOp::Write { bytes, .. } => bytes.as_slice(),
             FileOp::Delete { .. } => &[],
         };
@@ -29,7 +37,7 @@ pub(crate) fn render(plan: &Plan, replaced: &Replaced, color: bool) -> String {
             (Some(old), Some(new)) => lines(old, new, color),
             _ => format!("  binario: {} → {} bytes\n", old.len(), new.len()),
         };
-        format!("\n{path}\n{body}")
+        format!("\n{destination}\n{body}")
     });
     files.collect()
 }

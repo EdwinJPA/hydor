@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::document::SourceText;
 use crate::id::{ContentHash, FieldHasher, ResourceId};
-use crate::target::{DesiredState, Grant};
+use crate::target::{Content, DesiredState, Grant};
 
 /// A resource needs an approval that it never had.
 pub const REQUIRED: Code = Code::new("trust.required");
@@ -34,8 +34,12 @@ struct Store {
     approvals: BTreeMap<ResourceId, ContentHash>,
 }
 
-/// Kind of an artifact in a hash.
+/// Kind of an artifact in a hash: a whole file.
 const WHOLE_FILE: u8 = 0;
+/// Kind of an artifact in a hash: a key of a JSON file.
+const JSON_KEY: u8 = 1;
+/// Kind of an artifact in a hash: an entry of an array of a JSON file.
+const JSON_ENTRY: u8 = 2;
 
 /// Resource that needs an approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,11 +74,21 @@ impl Approvals {
             .collect();
         for artifact in desired.artifacts() {
             if let Some(hasher) = hashers.get_mut(&artifact.resource) {
-                hasher.byte(WHOLE_FILE);
+                let pointer = artifact.place().map(|place| place.pointer().to_string());
+                let (kind, executable, bytes) = match &artifact.content {
+                    Content::File { bytes, executable } => (WHOLE_FILE, *executable, bytes),
+                    Content::JsonKey { value, .. } => {
+                        (JSON_KEY, false, &value.to_string().into_bytes())
+                    }
+                    Content::JsonEntry { value, .. } => {
+                        (JSON_ENTRY, false, &value.to_string().into_bytes())
+                    }
+                };
+                hasher.byte(kind);
                 hasher.field(artifact.path.as_str().as_bytes());
-                hasher.field(b"");
-                hasher.byte(u8::from(artifact.executable));
-                hasher.field(&artifact.bytes);
+                hasher.field(pointer.unwrap_or_default().as_bytes());
+                hasher.byte(u8::from(executable));
+                hasher.field(bytes);
             }
         }
         let hashes = hashers.into_iter();
@@ -111,7 +125,14 @@ impl Approvals {
                 "revísalo, o bórralo y vuelve a aprobar lo que pida `hydor sync`",
             )
         };
-        let store: Store = serde_json::from_str(&source.text).map_err(|error| invalid(&error))?;
+        let store: Store = serde_json::from_str(&source.text).map_err(|error| {
+            let at = format!(
+                "error en la línea {}, columna {}",
+                error.line(),
+                error.column()
+            );
+            invalid(&at)
+        })?;
         if store.schema_version != 1 {
             return Err(invalid(&"lo escribió otra versión de Hydor"));
         }
@@ -175,6 +196,7 @@ mod tests {
     use super::*;
     use crate::diagnostic::Location;
     use crate::id::RelPath;
+    use crate::json::JsonPointer;
     use crate::target::{Artifact, GrantKind, Visibility};
     use proptest::prelude::*;
 
@@ -194,14 +216,17 @@ mod tests {
                 visibility: Visibility::Private,
                 path: RelPath::parse(path).unwrap(),
                 source: Location::start("a"),
-                bytes: bytes.clone(),
-                executable: *executable,
+                content: Content::File {
+                    bytes: bytes.clone(),
+                    executable: *executable,
+                },
             });
         let names = files.iter().map(|(name, ..)| *name);
         let grants = names.filter(|name| *name != "free").map(|name| {
             let grant = Grant {
                 kind: GrantKind::RunsCommand,
                 detail: "ls".to_owned(),
+                context: None,
                 location: Location::start("a"),
             };
             (id(name), vec![grant])
@@ -243,6 +268,16 @@ mod tests {
     }
 
     #[test]
+    fn hash_never_changes_by_accident() {
+        let state = state(&[file("a", "x/y", "uno"), file("a", "z", "dos")]);
+        let hash = Approvals::of(&state).0[&id("a")].to_string();
+        assert_eq!(
+            hash,
+            "sha256:8d30d92a3df28ad2f2c1948cd33f72fd3100c7a2231784a93b3407e647850900"
+        );
+    }
+
+    #[test]
     fn an_approval_belongs_to_one_resource() {
         let approved = Approvals::of(&state(&[file("a", "x", "uno")]));
         let expected = [("p:skill/b".to_owned(), TrustReason::New)];
@@ -256,6 +291,24 @@ mod tests {
         assert_eq!(found(&swapped, &approved).len(), 1);
         let joined = state(&[file("a", "x", "unoydos")]);
         assert_eq!(found(&joined, &approved).len(), 1);
+    }
+
+    #[test]
+    fn moving_an_entry_to_another_array_asks_again() {
+        let entry = |array: &str, value: &str| {
+            let mut artifact = state(&[file("a", "x", "")]).artifacts()[0].clone();
+            artifact.content = Content::JsonEntry {
+                array: JsonPointer::new([array]),
+                value: value.into(),
+            };
+            let grants = state(&[file("a", "x", "")]).grants().clone();
+            DesiredState::new("loose", vec![artifact], grants).unwrap()
+        };
+        let approved = Approvals::of(&entry("Stop", "ls"));
+        assert_eq!(found(&entry("Stop", "ls"), &approved), []);
+        for changed in [entry("Start", "ls"), entry("Stop", "rm")] {
+            assert_eq!(found(&changed, &approved)[0].1, TrustReason::Changed);
+        }
     }
 
     #[test]
@@ -291,7 +344,7 @@ mod tests {
             let mut changed = original.clone();
             match change {
                 0 => changed[0].2[position.index(bytes.len())] ^= flip,
-                1 => changed[0].1 = "x/c".to_owned(),
+                1 => changed[0].1 = "x/a2".to_owned(),
                 2 => changed[0].3 = true,
                 _ => changed.truncate(1),
             }

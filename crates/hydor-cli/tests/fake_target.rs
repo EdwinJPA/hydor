@@ -11,7 +11,7 @@ use hydor_core::manifest::{TargetOptions, parse_manifest};
 use hydor_core::pack::{PackTree, parse_pack};
 use hydor_core::reconcile::{Action, Current, Force, Mode, Observed, reconcile};
 use hydor_core::select::assemble;
-use hydor_core::target::{Artifact, DesiredState, Target, Visibility};
+use hydor_core::target::{Artifact, Content, DesiredState, Target, Visibility};
 use hydor_core::trust::Approvals;
 
 const ID: TargetId = TargetId::new("notes");
@@ -42,8 +42,10 @@ impl Target for Notes {
             visibility: Visibility::Shared,
             source: Location::start(&skill.meta.file),
             path: RelPath::parse(&format!("{folder}/{}.txt", skill.meta.id.name)).unwrap(),
-            bytes: skill.body.clone().into_bytes(),
-            executable: false,
+            content: Content::File {
+                bytes: skill.body.clone().into_bytes(),
+                executable: false,
+            },
         });
         let value = DesiredState::new("flat", artifacts.collect(), BTreeMap::new())?;
         Ok(Checked {
@@ -84,6 +86,8 @@ fn second_target_needs_no_core_change() {
         &desired,
         Current {
             records: &BTreeMap::new(),
+            keys: &[],
+            entries: &[],
             folders: &BTreeSet::new(),
             temps: &[],
             observed: &Observed::default(),

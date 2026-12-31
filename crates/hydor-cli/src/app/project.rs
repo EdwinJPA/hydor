@@ -17,7 +17,7 @@ use hydor_core::state::{Recovered, State, TargetState};
 use hydor_core::target::{DesiredState, Target};
 use hydor_core::trust::Approvals;
 use hydor_fs::approvals::ApprovalStore;
-use hydor_fs::observe::{existing_folders, observe};
+use hydor_fs::observe::{existing_folders, observe, observe_json};
 use hydor_fs::store::{LOCK_FILE, STATE_FILE, read};
 use hydor_source::path::read_path_pack;
 use hydor_target_claude::ClaudeTarget;
@@ -250,7 +250,8 @@ fn read_state(root: &Path, sources: &mut Sources) -> Result<(Recovered, bool), D
     let state = State::parse(&source, TARGETS);
     sources.texts.push(source);
     let state = state?;
-    let observed = observe(root, state.pending_paths())?;
+    let mut observed = observe(root, state.pending_paths())?;
+    observe_json(root, &mut observed, state.pending_places())?;
     let folders = state.pending.iter().flat_map(|journal| &journal.dirs);
     let folders = existing_folders(root, folders)?;
     if state.pending.is_some() {
@@ -365,11 +366,18 @@ fn plan_target(
     let (mode, force) = options;
     let nothing = TargetState::default();
     let known = recovered.state.targets.get(target.id().as_str());
-    let known = &known.unwrap_or(&nothing).files;
-    let wanted = desired.artifacts().iter().map(|artifact| &artifact.path);
-    let observed = observe(root, wanted.chain(known.keys()))?;
+    let known = known.unwrap_or(&nothing);
+    let wanted = desired.artifacts().iter();
+    let paths = wanted.clone().map(|artifact| &artifact.path);
+    let paths = paths.chain(known.files.keys());
+    let paths = paths.chain(known.places().map(|(file, _)| file));
+    let mut observed = observe(root, paths)?;
+    let places = wanted.filter_map(|artifact| Some((&artifact.path, artifact.place()?)));
+    observe_json(root, &mut observed, places.chain(known.places()))?;
     let current = Current {
-        records: known,
+        records: &known.files,
+        keys: &known.json_keys,
+        entries: &known.json_entries,
         folders: &recovered.state.created.dirs,
         temps: &recovered.temps,
         observed: &observed,

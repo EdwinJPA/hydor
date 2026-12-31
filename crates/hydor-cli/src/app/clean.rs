@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use hydor_core::diagnostic::{Diagnostic, Diagnostics};
-use hydor_core::reconcile::{Force, Plan};
+use hydor_core::reconcile::{Blocker, Force, Plan};
 use hydor_core::state::Recovered;
 use hydor_core::trust::Approvals;
 use hydor_fs::apply::{Job, Stop, apply};
@@ -50,6 +50,14 @@ fn finish(
 ) -> Outcome<Plan> {
     let notes = plan.targets.iter().flat_map(|plan| &plan.notes);
     let mut diagnostics: Vec<Diagnostic> = notes.cloned().collect();
+    if plan.is_blocked() {
+        let blockers = plan.targets.iter().flat_map(|plan| &plan.blockers);
+        diagnostics.extend(blockers.map(Blocker::diagnostic));
+        for change in plan.targets.iter_mut().flat_map(|plan| &mut plan.changes) {
+            change.operations.clear();
+        }
+        return Outcome::finished(plan, diagnostics, Exit::Blocked);
+    }
     let is_empty = plan.targets.iter().all(|plan| plan.records.is_empty());
     let nobody = Approvals::default();
     let done = apply(Job {

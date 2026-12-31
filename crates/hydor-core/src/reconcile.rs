@@ -3,11 +3,16 @@
 //! The rows are the ones of `docs/specs/lock-and-state.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
-use crate::diagnostic::{Code, Diagnostic};
-use crate::id::{ContentHash, FieldHasher, RelPath, ResourceId, TargetId};
-use crate::state::{Origin, Record};
-use crate::target::{Artifact, DesiredState, Visibility};
+use serde_json::Value;
+
+use crate::diagnostic::{Code, Diagnostic, Location};
+use crate::entries::{self, Decision, Wanted, decide};
+use crate::id::{ContentHash, FieldHasher, InvalidText, RelPath, ResourceId, TargetId};
+use crate::json::{self, InvalidJson, JsonEdit, JsonFile, JsonPlace, JsonPointer};
+use crate::state::{JsonRecord, Origin, Record, TargetState};
+use crate::target::{Artifact, Content, DesiredState, Visibility};
 use crate::trust::{Approvals, TrustRequest, pending};
 
 /// A destination holds something that Hydor did not create.
@@ -22,6 +27,10 @@ pub const KEPT_ADOPTED: Code = Code::new("fs.kept_adopted");
 pub const KEPT_EDITED: Code = Code::new("fs.kept_edited");
 /// Something that cannot be deleted safely is no longer managed.
 pub const KEPT_BLOCKED: Code = Code::new("fs.kept_blocked");
+/// A JSON file that the user also edits cannot be understood.
+pub const INVALID_JSON: Code = Code::new("fs.invalid_json");
+/// An entry of Hydor is no longer in its array, and one of the others could be it.
+pub const ENTRY_MISSING: Code = Code::new("fs.entry_missing");
 /// The project changed after planning.
 pub const PLAN_CHANGED: Code = Code::new("plan.changed");
 
@@ -33,14 +42,65 @@ pub const CODES: &[Code] = &[
     KEPT_ADOPTED,
     KEPT_EDITED,
     KEPT_BLOCKED,
+    INVALID_JSON,
+    ENTRY_MISSING,
     PLAN_CHANGED,
 ];
 
+/// Place that an artifact takes: a file, or a key or an array inside a JSON file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Destination {
+    /// File.
+    pub path: RelPath,
+    /// Position inside it, unless it is the whole file.
+    pub pointer: Option<JsonPointer>,
+}
+
+impl Destination {
+    /// Reads a destination as it is shown, such as `.mcp.json#/mcpServers/db`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file or the position are not valid.
+    pub fn parse(text: &str) -> Result<Self, InvalidText> {
+        let parts = text.split_once('#');
+        let parts = parts.filter(|(file, _)| file.ends_with(".json"));
+        let (file, pointer) = match parts {
+            Some((file, pointer)) => (file, Some(JsonPointer::parse(pointer)?)),
+            None => (text, None),
+        };
+        Ok(Self {
+            path: RelPath::parse(file).map_err(|_| InvalidText)?,
+            pointer,
+        })
+    }
+}
+
+impl From<RelPath> for Destination {
+    fn from(path: RelPath) -> Self {
+        Self {
+            path,
+            pointer: None,
+        }
+    }
+}
+
+impl fmt::Display for Destination {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.pointer {
+            None => write!(formatter, "{}", self.path),
+            Some(pointer) => write!(formatter, "{}#{pointer}", self.path),
+        }
+    }
+}
+
 /// What the disk holds at the destinations that matter.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Observed {
     /// State of each destination.
     pub files: BTreeMap<RelPath, Observation>,
+    /// Content of the JSON files that exist and that the user also edits.
+    pub json: BTreeMap<RelPath, Result<JsonFile, InvalidJson>>,
 }
 
 impl Observed {
@@ -103,12 +163,12 @@ pub struct Force {
     /// Everything that Hydor registered and somebody edited.
     pub managed: bool,
     /// These destinations, whoever they belong to.
-    pub destinations: BTreeSet<RelPath>,
+    pub destinations: BTreeSet<Destination>,
 }
 
 impl Force {
-    fn covers(&self, path: &RelPath) -> bool {
-        self.managed || self.destinations.contains(path)
+    fn covers(&self, destination: &Destination) -> bool {
+        self.managed || self.destinations.contains(destination)
     }
 }
 
@@ -117,6 +177,10 @@ impl Force {
 pub struct Current<'a> {
     /// Files of the target that Hydor registered.
     pub records: &'a BTreeMap<RelPath, Record>,
+    /// Keys of JSON files that Hydor registered for the target.
+    pub keys: &'a [JsonRecord],
+    /// Entries of JSON files that Hydor registered for the target.
+    pub entries: &'a [JsonRecord],
     /// Folders that Hydor created.
     pub folders: &'a BTreeSet<RelPath>,
     /// Temporary files of an interrupted run, which are deleted before anything else.
@@ -153,10 +217,26 @@ pub struct TargetPlan {
     pub kept: Vec<Kept>,
     /// Explains what is kept.
     pub notes: Vec<Diagnostic>,
-    /// What will be registered once everything is applied.
+    /// Files that will be registered once everything is applied.
     pub records: BTreeMap<RelPath, Record>,
+    /// Keys of JSON files that will be registered once everything is applied, sorted.
+    pub keys: Vec<JsonRecord>,
+    /// Entries of JSON files that will be registered once everything is applied, sorted.
+    pub entries: Vec<JsonRecord>,
     /// What the user must have approved to apply it.
     pub approvals: Approvals,
+}
+
+impl TargetPlan {
+    /// Whether something will be registered at a destination.
+    pub fn is_managed(&self, destination: &Destination) -> bool {
+        let state = TargetState {
+            files: self.records.clone(),
+            json_keys: self.keys.clone(),
+            json_entries: self.entries.clone(),
+        };
+        state.has(destination)
+    }
 }
 
 /// Change of one resource.
@@ -168,17 +248,17 @@ pub struct Change {
     pub action: Action,
     /// What happens to its files, sorted by path.
     pub operations: Vec<FileOp>,
-    /// Files that already hold the desired content.
-    pub adopted: Vec<RelPath>,
+    /// Destinations that already hold the desired content.
+    pub adopted: Vec<Destination>,
     /// Approval that it needs first.
     pub trust: Option<TrustRequest>,
 }
 
-/// File that nobody wants and that is not deleted.
+/// Something that nobody wants and that is not deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
-    /// File.
-    pub path: RelPath,
+    /// Where it is.
+    pub destination: Destination,
     /// Resource that generated it.
     pub resource: ResourceId,
     /// Why its resource is kept.
@@ -194,6 +274,8 @@ pub enum KeptReason {
     Adopted,
     /// Somebody edited it.
     Edited,
+    /// It is not there, and one of the entries that are not of Hydor could be it.
+    Missing,
 }
 
 /// What happens to a resource.
@@ -234,20 +316,59 @@ pub enum FileOp {
         /// Content that it must have now.
         before: ContentHash,
     },
+    /// Change one key or entry of a JSON file. All the ones of a file are done at once.
+    EditJson {
+        /// File.
+        path: RelPath,
+        /// The key, or the array of the entry.
+        pointer: JsonPointer,
+        /// What changes.
+        edit: JsonEdit,
+        /// Whether the team commits the file.
+        visibility: Visibility,
+        /// Content that the file must have now, or nothing.
+        before: Option<ContentHash>,
+    },
 }
 
 impl FileOp {
-    /// Destination.
+    /// File that it changes.
     pub fn path(&self) -> &RelPath {
         match self {
-            Self::Write { path, .. } | Self::Delete { path, .. } => path,
+            Self::Write { path, .. } | Self::Delete { path, .. } | Self::EditJson { path, .. } => {
+                path
+            }
         }
     }
 
-    /// Content that the destination must have now, or nothing.
+    /// Place that it changes, unless it is the whole file.
+    pub fn place(&self) -> Option<JsonPlace<'_>> {
+        match self {
+            Self::Write { .. } | Self::Delete { .. } => None,
+            Self::EditJson { pointer, edit, .. } => Some(match edit {
+                JsonEdit::Set { .. } | JsonEdit::Unset { .. } => JsonPlace::Key(pointer),
+                JsonEdit::Insert(_) | JsonEdit::Replace { .. } | JsonEdit::Remove { .. } => {
+                    JsonPlace::Array(pointer)
+                }
+            }),
+        }
+    }
+
+    /// Destination.
+    pub fn destination(&self) -> Destination {
+        Destination {
+            path: self.path().clone(),
+            pointer: match self {
+                Self::Write { .. } | Self::Delete { .. } => None,
+                Self::EditJson { pointer, .. } => Some(pointer.clone()),
+            },
+        }
+    }
+
+    /// Content that the file must have now, or nothing.
     pub fn before(&self) -> Option<ContentHash> {
         match self {
-            Self::Write { before, .. } => *before,
+            Self::Write { before, .. } | Self::EditJson { before, .. } => *before,
             Self::Delete { before, .. } => Some(*before),
         }
     }
@@ -259,7 +380,7 @@ pub struct Blocker {
     /// Resource that needs it.
     pub resource: ResourceId,
     /// Destination.
-    pub path: RelPath,
+    pub destination: Destination,
     /// Why it stops the plan.
     pub reason: BlockerReason,
 }
@@ -275,6 +396,10 @@ pub enum BlockerReason {
     Drift,
     /// It cannot be written safely.
     Blocked(BlockReason),
+    /// It is not the JSON that Hydor expects.
+    InvalidJson(InvalidJson),
+    /// The entry of Hydor is missing, and one of these could be it.
+    EntryMissing(Vec<Value>),
 }
 
 /// Compares what a target wants with what Hydor registered and what the disk holds.
@@ -289,19 +414,80 @@ pub fn reconcile(target: TargetId, desired: &DesiredState, current: Current<'_>)
             kept: Vec::new(),
             notes: Vec::new(),
             records: BTreeMap::new(),
+            keys: Vec::new(),
+            entries: Vec::new(),
             approvals: Approvals::of(desired),
         },
         changes: BTreeMap::new(),
         deleted: current.temps.iter().cloned().collect(),
     };
-    draft.release(desired);
+    let known = current.records.values().map(|record| &record.resource);
+    let inside = current.keys.iter().chain(current.entries);
+    let known = known.chain(inside.map(|record| &record.resource));
+    let known: BTreeSet<&ResourceId> = known.collect();
+    let arrays = draft.arrays(desired);
+    draft.release(desired, &arrays);
     for artifact in desired.artifacts() {
-        draft.want(artifact);
+        match &artifact.content {
+            Content::File { bytes, executable } => draft.want(artifact, bytes, *executable),
+            Content::JsonKey { pointer, value } => draft.want_key(artifact, pointer, value),
+            Content::JsonEntry { .. } => {}
+        }
     }
+    for array in &arrays {
+        draft.want_entries(array);
+    }
+    for (resource, progress) in &mut draft.changes {
+        progress.is_known |= known.contains(resource);
+    }
+    draft.plan.keys.sort();
+    draft.plan.entries.sort();
     draft.finish(pending(desired, current.approvals))
 }
 
-/// What happens to a registered file that nobody wants.
+/// What happens to something that is wanted, a file or a key, if nothing stops it.
+struct Wish {
+    /// Whether it has to be written.
+    writes: bool,
+    /// Whether it was already there and Hydor did not know it.
+    adopts: bool,
+    origin: Origin,
+}
+
+/// Rows 1 to 7. Without an answer it cannot be touched.
+fn wish(
+    wanted: ContentHash,
+    record: Option<(ContentHash, Origin)>,
+    found: Option<ContentHash>,
+    force: &Force,
+    destination: &Destination,
+) -> Option<Wish> {
+    let wish = |writes, origin| Wish {
+        writes,
+        adopts: !writes && record.is_none(),
+        origin,
+    };
+    let Some(found) = found else {
+        return Some(wish(true, Origin::Created));
+    };
+    match record {
+        None if found == wanted => Some(wish(false, Origin::Adopted)),
+        None => {
+            let is_named = force.destinations.contains(destination);
+            is_named.then(|| wish(true, Origin::Created))
+        }
+        Some((old, origin)) if found == wanted => {
+            let is_ours = old == wanted;
+            Some(wish(false, if is_ours { origin } else { Origin::Adopted }))
+        }
+        Some((old, origin)) => {
+            let is_free = found == old || force.covers(destination);
+            is_free.then(|| wish(true, origin))
+        }
+    }
+}
+
+/// What happens to a registered file or key that nobody wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fate {
     Gone,
@@ -312,7 +498,7 @@ enum Fate {
 #[derive(Default)]
 struct Progress {
     operations: Vec<FileOp>,
-    adopted: Vec<RelPath>,
+    adopted: Vec<Destination>,
     is_known: bool,
     is_wanted: bool,
     is_blocked: bool,
@@ -325,104 +511,432 @@ struct Draft<'a> {
     deleted: BTreeSet<RelPath>,
 }
 
-impl Draft<'_> {
-    /// Rows 8 to 11 and 14: what is registered and no longer wanted.
-    fn release(&mut self, desired: &DesiredState) {
-        let wanted_paths: BTreeSet<&RelPath> = desired
-            .artifacts()
-            .iter()
-            .map(|artifact| &artifact.path)
-            .collect();
-        let wanted_resources: BTreeSet<&ResourceId> = desired
-            .artifacts()
-            .iter()
-            .map(|artifact| &artifact.resource)
-            .collect();
-        let mut released: BTreeMap<&ResourceId, Vec<(&RelPath, Fate)>> = BTreeMap::new();
-        for (path, record) in self.current.records {
-            if !wanted_paths.contains(path) {
-                let fate = self.fate(path, record);
-                released
-                    .entry(&record.resource)
-                    .or_default()
-                    .push((path, fate));
+/// One array of a JSON file, with everything that is decided about it.
+struct Array<'a> {
+    destination: Destination,
+    /// Content of the file, unless it does not exist.
+    before: Option<ContentHash>,
+    artifacts: Vec<(&'a Artifact, &'a Value)>,
+    /// Decision, or why nothing can be done.
+    decision: Result<Decision<'a>, BlockerReason>,
+    records: Vec<&'a JsonRecord>,
+}
+
+/// Something registered that nobody wants, and what deletes it.
+struct Released {
+    destination: Destination,
+    fate: Fate,
+    delete: Option<FileOp>,
+}
+
+impl Released {
+    fn new(
+        destination: Destination,
+        fate: Fate,
+        delete: impl FnOnce(ContentHash) -> FileOp,
+    ) -> Self {
+        Self {
+            destination,
+            fate,
+            delete: match fate {
+                Fate::Delete(before) => Some(delete(before)),
+                Fate::Gone | Fate::Keep(_) => None,
+            },
+        }
+    }
+}
+
+impl<'a> Draft<'a> {
+    /// Every array where Hydor has or wants something.
+    fn arrays(&self, desired: &'a DesiredState) -> Vec<Array<'a>> {
+        let mut groups: BTreeMap<Destination, (Vec<_>, Vec<_>)> = BTreeMap::new();
+        for artifact in desired.artifacts() {
+            if let Content::JsonEntry { array, value } = &artifact.content {
+                let destination = Destination {
+                    path: artifact.path.clone(),
+                    pointer: Some(array.clone()),
+                };
+                let (artifacts, _) = groups.entry(destination).or_default();
+                artifacts.push((artifact, value));
             }
         }
-        for (resource, files) in released {
-            let reasons = files.iter().filter_map(|(_, fate)| match fate {
-                Fate::Keep(reason) => Some(*reason),
+        for record in self.current.entries {
+            let destination = Destination {
+                path: record.file.clone(),
+                pointer: Some(record.pointer.clone()),
+            };
+            groups.entry(destination).or_default().1.push(record);
+        }
+        let groups = groups.into_iter();
+        let arrays = groups.map(|(destination, (artifacts, records))| {
+            let wanted = artifacts.iter().map(|(artifact, value)| Wanted {
+                resource: &artifact.resource,
+                value,
+            });
+            let wanted: Vec<Wanted<'_>> = wanted.collect();
+            let (before, entries) = self.entries(&destination);
+            Array {
+                decision: entries.map(|entries| decide(&wanted, &records, entries)),
+                destination,
+                before,
+                artifacts,
+                records,
+            }
+        });
+        arrays.collect()
+    }
+
+    /// Hash of a JSON file and entries of one of its arrays, or why they cannot be known.
+    fn entries(
+        &self,
+        array: &Destination,
+    ) -> (Option<ContentHash>, Result<&'a [Value], BlockerReason>) {
+        let (before, file) = self.json(&array.path);
+        let entries = file.map(|file| match (file, &array.pointer) {
+            (Some(file), Some(pointer)) => file.entries(pointer),
+            _ => &[],
+        });
+        (before, entries)
+    }
+
+    /// Hash and content of a JSON file if it exists, or why it cannot be used.
+    fn json(
+        &self,
+        path: &RelPath,
+    ) -> (
+        Option<ContentHash>,
+        Result<Option<&'a JsonFile>, BlockerReason>,
+    ) {
+        let observed = self.current.observed;
+        match observed.at(path) {
+            Observation::Absent => (None, Ok(None)),
+            Observation::Blocked(reason) => (None, Err(BlockerReason::Blocked(reason.clone()))),
+            Observation::CaseAlias { real, .. } => {
+                (None, Err(BlockerReason::OtherCase(real.clone())))
+            }
+            Observation::Present(hash) => {
+                let file = observed.json.get(path).map(Result::as_ref).transpose();
+                let file = file.map_err(|error| BlockerReason::InvalidJson(error.clone()));
+                (Some(*hash), file)
+            }
+        }
+    }
+
+    /// Rows 8 to 11, 13 and 14, and A9 to A11: what is registered and no longer wanted.
+    fn release(&mut self, desired: &DesiredState, arrays: &[Array<'_>]) {
+        let artifacts = desired.artifacts().iter();
+        let wanted_resources: BTreeSet<&ResourceId> = artifacts
+            .clone()
+            .map(|artifact| &artifact.resource)
+            .collect();
+        let wanted: BTreeSet<Destination> = artifacts.map(Artifact::destination).collect();
+        let mut released: BTreeMap<ResourceId, Vec<Released>> = BTreeMap::new();
+        for (path, record) in self.current.records {
+            let destination = Destination::from(path.clone());
+            if wanted.contains(&destination) {
+                continue;
+            }
+            let fate = match self.current.observed.at(path) {
+                Observation::Absent => Fate::Gone,
+                Observation::Blocked(_) | Observation::CaseAlias { .. } => {
+                    Fate::Keep(KeptReason::Blocked)
+                }
+                Observation::Present(found) => {
+                    self.fate(*found, record.hash, record.origin, &destination)
+                }
+            };
+            let delete = |before| FileOp::Delete {
+                path: path.clone(),
+                before,
+            };
+            let files = released.entry(record.resource.clone()).or_default();
+            files.push(Released::new(destination, fate, delete));
+        }
+        for record in self.current.keys {
+            let destination = Destination {
+                path: record.file.clone(),
+                pointer: Some(record.pointer.clone()),
+            };
+            if wanted.contains(&destination) {
+                continue;
+            }
+            let (before, found) = self.key(&destination);
+            let fate = match found {
+                Ok(None) => Fate::Gone,
+                Ok(Some(found)) => self.fate(found, record.hash, record.origin, &destination),
+                Err(reason @ BlockerReason::InvalidJson(_)) => {
+                    self.block(&record.resource, &destination, reason);
+                    continue;
+                }
+                Err(_) => Fate::Keep(KeptReason::Blocked),
+            };
+            let delete = |old| FileOp::EditJson {
+                path: record.file.clone(),
+                pointer: record.pointer.clone(),
+                edit: JsonEdit::Unset { old },
+                visibility: Visibility::Shared,
+                before,
+            };
+            let keys = released.entry(record.resource.clone()).or_default();
+            keys.push(Released::new(destination, fate, delete));
+        }
+        for array in arrays {
+            for (resource, entry) in self.release_entries(array) {
+                released.entry(resource).or_default().push(entry);
+            }
+        }
+        for (resource, all) in released {
+            let reasons = all.iter().filter_map(|one| match one.fate {
+                Fate::Keep(reason) => Some(reason),
                 Fate::Gone | Fate::Delete(_) => None,
             });
             let kept = reasons.max();
-            let keeps_all = kept.is_some() && !wanted_resources.contains(resource);
-            for (path, fate) in &files {
-                if let Fate::Delete(before) = *fate
-                    && !keeps_all
-                {
-                    self.deleted.insert((*path).clone());
-                    let progress = self.changes.entry(resource.clone()).or_default();
-                    progress.operations.push(FileOp::Delete {
-                        path: (*path).clone(),
-                        before,
-                    });
+            let keeps_all = kept.is_some() && !wanted_resources.contains(&resource);
+            let mut kept_ones = Vec::new();
+            for one in all {
+                match (one.fate, one.delete) {
+                    (Fate::Delete(_), Some(delete)) if !keeps_all => {
+                        if one.destination.pointer.is_none() {
+                            self.deleted.insert(one.destination.path);
+                        }
+                        let progress = self.changes.entry(resource.clone()).or_default();
+                        progress.operations.push(delete);
+                    }
+                    (Fate::Gone, _) => {}
+                    _ => kept_ones.push(one.destination),
                 }
             }
             if let Some(reason) = kept {
-                let is_kept = |fate: &Fate| match fate {
-                    Fate::Gone => false,
-                    Fate::Delete(_) => keeps_all,
-                    Fate::Keep(_) => true,
-                };
-                let paths = files.iter().filter(|(_, fate)| is_kept(fate));
-                let paths: Vec<&RelPath> = paths.map(|(path, _)| *path).collect();
-                self.keep(resource, reason, &paths);
+                self.keep(&resource, reason, kept_ones, arrays);
             }
         }
     }
 
-    fn fate(&self, path: &RelPath, record: &Record) -> Fate {
-        let force = self.current.force;
-        match (self.current.observed.at(path), record.origin) {
-            (Observation::Absent, _) => Fate::Gone,
-            (Observation::Blocked(_) | Observation::CaseAlias { .. }, _) => {
-                Fate::Keep(KeptReason::Blocked)
+    /// What happens to the entries of an array that nobody wants.
+    fn release_entries(&mut self, array: &Array<'_>) -> Vec<(ResourceId, Released)> {
+        let lifts_all = self.current.mode == Mode::Clean && self.current.force.managed;
+        let released = |record: &JsonRecord, fate, delete| {
+            let one = Released {
+                destination: array.destination.clone(),
+                fate,
+                delete,
+            };
+            (record.resource.clone(), one)
+        };
+        let decision = match &array.decision {
+            Ok(decision) => decision,
+            Err(BlockerReason::InvalidJson(invalid)) => {
+                for record in &array.records {
+                    self.block(
+                        &record.resource,
+                        &array.destination,
+                        BlockerReason::InvalidJson(invalid.clone()),
+                    );
+                }
+                return Vec::new();
             }
-            (Observation::Present(hash), Origin::Adopted) => match self.current.mode {
-                Mode::Clean if force.managed => Fate::Delete(*hash),
+            Err(_) => {
+                let is_wanted = |record: &&&JsonRecord| {
+                    let mut artifacts = array.artifacts.iter();
+                    artifacts.any(|(artifact, _)| artifact.resource == record.resource)
+                };
+                let unwanted = array.records.iter().filter(|record| !is_wanted(record));
+                let kept = Fate::Keep(KeptReason::Blocked);
+                return unwanted
+                    .map(|record| released(record, kept, None))
+                    .collect();
+            }
+        };
+        let mut all = Vec::new();
+        for (record, index) in &decision.released {
+            all.push(match index {
+                Some(index) if record.origin == Origin::Created || lifts_all => {
+                    let delete = FileOp::EditJson {
+                        path: array.destination.path.clone(),
+                        pointer: record.pointer.clone(),
+                        edit: JsonEdit::Remove {
+                            index: *index,
+                            old: record.hash,
+                        },
+                        visibility: Visibility::Shared,
+                        before: array.before,
+                    };
+                    released(record, Fate::Delete(record.hash), Some(delete))
+                }
+                Some(_) => released(record, Fate::Keep(KeptReason::Adopted), None),
+                None if decision.unowned.is_empty() => released(record, Fate::Gone, None),
+                None if lifts_all => {
+                    let note = missing_note(&record.resource, &array.destination, decision);
+                    self.plan.notes.push(note);
+                    released(record, Fate::Gone, None)
+                }
+                None => released(record, Fate::Keep(KeptReason::Missing), None),
+            });
+        }
+        all
+    }
+
+    /// Rows 9 to 11: a file or a key that is there and nobody wants.
+    fn fate(
+        &self,
+        found: ContentHash,
+        registered: ContentHash,
+        origin: Origin,
+        destination: &Destination,
+    ) -> Fate {
+        let force = self.current.force;
+        match origin {
+            Origin::Adopted => match self.current.mode {
+                Mode::Clean if force.managed => Fate::Delete(found),
                 Mode::Clean | Mode::Sync => Fate::Keep(KeptReason::Adopted),
             },
-            (Observation::Present(hash), Origin::Created) => {
-                if *hash == record.hash || force.covers(path) {
-                    Fate::Delete(*hash)
-                } else {
-                    Fate::Keep(KeptReason::Edited)
-                }
+            Origin::Created if found == registered || force.covers(destination) => {
+                Fate::Delete(found)
             }
+            Origin::Created => Fate::Keep(KeptReason::Edited),
         }
     }
 
-    fn keep(&mut self, resource: &ResourceId, reason: KeptReason, paths: &[&RelPath]) {
-        self.plan
-            .notes
-            .push(kept_note(resource, reason, paths, self.current.mode));
-        for path in paths {
+    /// Hash of a JSON file and of one of its keys, or why it cannot be known.
+    fn key(
+        &self,
+        key: &Destination,
+    ) -> (
+        Option<ContentHash>,
+        Result<Option<ContentHash>, BlockerReason>,
+    ) {
+        let (before, file) = self.json(&key.path);
+        let value = file.map(|file| {
+            let pointer = key.pointer.as_ref()?;
+            file?.keys.get(pointer).map(json::hash)
+        });
+        (before, value)
+    }
+
+    fn keep(
+        &mut self,
+        resource: &ResourceId,
+        reason: KeptReason,
+        destinations: Vec<Destination>,
+        arrays: &[Array<'_>],
+    ) {
+        let missing = arrays.iter().filter(|_| reason == KeptReason::Missing);
+        for array in missing.filter(|array| destinations.contains(&array.destination)) {
+            if let Ok(decision) = &array.decision {
+                let note = missing_note(resource, &array.destination, decision);
+                self.plan.notes.push(note);
+            }
+        }
+        let mode = self.current.mode;
+        let note = kept_note(resource, reason, &destinations, mode);
+        self.plan.notes.extend(note);
+        for destination in destinations {
+            if mode == Mode::Clean {
+                let is_kept = |record: &&JsonRecord| {
+                    record.resource == *resource
+                        && record.file == destination.path
+                        && Some(&record.pointer) == destination.pointer.as_ref()
+                };
+                let keys = self.current.keys.iter().filter(is_kept);
+                self.plan.keys.extend(keys.cloned());
+                let entries = self.current.entries.iter().filter(is_kept);
+                self.plan.entries.extend(entries.cloned());
+                let record = self.current.records.get(&destination.path);
+                let record = record.filter(|_| destination.pointer.is_none());
+                let record = record.map(|record| (destination.path.clone(), record.clone()));
+                self.plan.records.extend(record);
+            }
             self.plan.kept.push(Kept {
-                path: (*path).clone(),
+                destination,
                 resource: resource.clone(),
                 reason,
             });
-            if self.current.mode == Mode::Clean
-                && let Some(record) = self.current.records.get(*path)
-            {
-                self.plan.records.insert((*path).clone(), record.clone());
+        }
+    }
+
+    /// Stops the plan. A file that is not valid stops it once, not once per entry.
+    fn block(&mut self, resource: &ResourceId, destination: &Destination, reason: BlockerReason) {
+        self.changes.entry(resource.clone()).or_default().is_blocked = true;
+        let is_same = |other: &Blocker| {
+            matches!(other.reason, BlockerReason::InvalidJson(_))
+                && other.destination.path == destination.path
+        };
+        let is_repeated = matches!(reason, BlockerReason::InvalidJson(_));
+        if !(is_repeated && self.plan.blockers.iter().any(is_same)) {
+            self.plan.blockers.push(Blocker {
+                resource: resource.clone(),
+                destination: destination.clone(),
+                reason,
+            });
+        }
+    }
+
+    /// Rows A1 to A8, 12 and 13: the entries of an array that are wanted.
+    fn want_entries(&mut self, array: &Array<'_>) {
+        let decision = match &array.decision {
+            Ok(decision) => decision,
+            Err(reason) => {
+                for (artifact, _) in &array.artifacts {
+                    self.block(&artifact.resource, &array.destination, reason.clone());
+                }
+                return;
             }
+        };
+        for ((artifact, value), (fate, is_known)) in array.artifacts.iter().zip(&decision.wanted) {
+            let value = *value;
+            let is_forced = self.current.force.covers(&array.destination);
+            let progress = self.changes.entry(artifact.resource.clone()).or_default();
+            progress.is_wanted = true;
+            progress.is_known |= is_known;
+            let insert = || JsonEdit::Insert(value.clone());
+            let (edit, origin) = match fate {
+                entries::Fate::Keep(origin) => (None, *origin),
+                entries::Fate::Adopt => {
+                    progress.adopted.push(array.destination.clone());
+                    (None, Origin::Adopted)
+                }
+                entries::Fate::Create => (Some(insert()), Origin::Created),
+                entries::Fate::Missing if is_forced => (Some(insert()), Origin::Created),
+                entries::Fate::Replace(index, old, origin) => {
+                    let (index, old, value) = (*index, *old, value.clone());
+                    (Some(JsonEdit::Replace { index, old, value }), *origin)
+                }
+                entries::Fate::Swap(index, old) => {
+                    let (index, old) = (*index, *old);
+                    (Some(JsonEdit::Remove { index, old }), Origin::Adopted)
+                }
+                entries::Fate::Missing => {
+                    let others = decision.unowned.iter().copied().cloned().collect();
+                    let reason = BlockerReason::EntryMissing(others);
+                    self.block(&artifact.resource, &array.destination, reason);
+                    continue;
+                }
+            };
+            let pointer = array.destination.pointer.clone().unwrap_or_default();
+            if let Some(edit) = edit {
+                progress.operations.push(FileOp::EditJson {
+                    path: artifact.path.clone(),
+                    pointer: pointer.clone(),
+                    edit,
+                    visibility: artifact.visibility,
+                    before: array.before,
+                });
+            }
+            self.plan.entries.push(JsonRecord {
+                file: artifact.path.clone(),
+                pointer,
+                hash: json::hash(value),
+                resource: artifact.resource.clone(),
+                origin,
+            });
         }
     }
 
     /// Rows 1 to 7 and 12: what is wanted.
-    fn want(&mut self, artifact: &Artifact) {
+    fn want(&mut self, artifact: &Artifact, bytes: &[u8], executable: bool) {
         let path = &artifact.path;
-        let hash = ContentHash::of(&artifact.bytes);
+        let destination = Destination::from(path.clone());
+        let hash = ContentHash::of(bytes);
         let record = self.current.records.get(path);
         let progress = self.changes.entry(artifact.resource.clone()).or_default();
         progress.is_wanted = true;
@@ -444,49 +958,22 @@ impl Draft<'_> {
             Observation::Blocked(reason) if is_cleared(reason) => &Observation::Absent,
             found => found,
         };
-        let origin = record.map_or(Origin::Created, |record| record.origin);
-        let (before, origin) = match (record, found) {
-            (_, Observation::Absent) => (Some(None), Origin::Created),
-            (None, Observation::Present(found)) if *found == hash => {
-                progress.adopted.push(path.clone());
-                (None, Origin::Adopted)
-            }
-            (Some(record), Observation::Present(found)) if *found == hash => {
-                let is_ours = record.hash == hash;
-                (None, if is_ours { origin } else { Origin::Adopted })
-            }
-            (Some(record), Observation::Present(found))
-                if *found == record.hash || self.current.force.covers(path) =>
-            {
-                (Some(Some(*found)), origin)
-            }
-            (None, Observation::Present(found))
-                if self.current.force.destinations.contains(path) =>
-            {
-                (Some(Some(*found)), Origin::Created)
-            }
-            (record, found) => {
-                progress.is_blocked = true;
-                self.plan.blockers.push(Blocker {
-                    resource: artifact.resource.clone(),
-                    path: path.clone(),
-                    reason: match found {
-                        Observation::Blocked(reason) => BlockerReason::Blocked(reason.clone()),
-                        Observation::CaseAlias { real, .. } => {
-                            BlockerReason::OtherCase(real.clone())
-                        }
-                        _ if record.is_some() => BlockerReason::Drift,
-                        _ => BlockerReason::Conflict,
-                    },
-                });
-                return;
-            }
+        let found = match found {
+            Observation::Absent => Ok(None),
+            Observation::Present(found) => Ok(Some(*found)),
+            Observation::Blocked(reason) => Err(BlockerReason::Blocked(reason.clone())),
+            Observation::CaseAlias { real, .. } => Err(BlockerReason::OtherCase(real.clone())),
         };
-        if let Some(before) = before {
+        let known = record.map(|record| (record.hash, record.origin));
+        let Some((wish, before)) = self.grant(artifact, &destination, hash, known, found) else {
+            return;
+        };
+        if wish.writes {
+            let progress = self.changes.entry(artifact.resource.clone()).or_default();
             progress.operations.push(FileOp::Write {
                 path: path.clone(),
-                bytes: artifact.bytes.clone(),
-                executable: artifact.executable,
+                bytes: bytes.to_vec(),
+                executable,
                 visibility: artifact.visibility,
                 before,
             });
@@ -494,9 +981,79 @@ impl Draft<'_> {
         let record = Record {
             hash,
             resource: artifact.resource.clone(),
-            origin,
+            origin: wish.origin,
         };
         self.plan.records.insert(path.clone(), record);
+    }
+
+    /// Rows 1 to 7, 12 and 13 for a key of a JSON file.
+    fn want_key(&mut self, artifact: &Artifact, pointer: &JsonPointer, value: &Value) {
+        let destination = artifact.destination();
+        let hash = json::hash(value);
+        let mut keys = self.current.keys.iter();
+        let record = keys.find(|key| key.file == artifact.path && key.pointer == *pointer);
+        let known = record.map(|record| (record.hash, record.origin));
+        let progress = self.changes.entry(artifact.resource.clone()).or_default();
+        progress.is_wanted = true;
+        progress.is_known |= record.is_some();
+        let (before, found) = self.key(&destination);
+        let Some((wish, old)) = self.grant(artifact, &destination, hash, known, found) else {
+            return;
+        };
+        if wish.writes {
+            let progress = self.changes.entry(artifact.resource.clone()).or_default();
+            progress.operations.push(FileOp::EditJson {
+                path: artifact.path.clone(),
+                pointer: pointer.clone(),
+                edit: JsonEdit::Set {
+                    old,
+                    value: value.clone(),
+                },
+                visibility: artifact.visibility,
+                before,
+            });
+        }
+        self.plan.keys.push(JsonRecord {
+            file: artifact.path.clone(),
+            pointer: pointer.clone(),
+            hash,
+            resource: artifact.resource.clone(),
+            origin: wish.origin,
+        });
+    }
+
+    /// What to do with something wanted and what is there now, unless it stops the plan.
+    fn grant(
+        &mut self,
+        artifact: &Artifact,
+        destination: &Destination,
+        wanted: ContentHash,
+        known: Option<(ContentHash, Origin)>,
+        found: Result<Option<ContentHash>, BlockerReason>,
+    ) -> Option<(Wish, Option<ContentHash>)> {
+        let force = self.current.force;
+        let wish = found.and_then(|found| {
+            let wish = wish(wanted, known, found, force, destination);
+            let wish = wish.map(|wish| (wish, found));
+            wish.ok_or(if known.is_some() {
+                BlockerReason::Drift
+            } else {
+                BlockerReason::Conflict
+            })
+        });
+        match wish {
+            Ok((wish, found)) => {
+                if wish.adopts {
+                    let progress = self.changes.entry(artifact.resource.clone()).or_default();
+                    progress.adopted.push(destination.clone());
+                }
+                Some((wish, found))
+            }
+            Err(reason) => {
+                self.block(&artifact.resource, destination, reason);
+                None
+            }
+        }
     }
 
     fn finish(mut self, requests: Vec<TrustRequest>) -> TargetPlan {
@@ -527,19 +1084,42 @@ impl Draft<'_> {
     }
 }
 
+/// Entries that a person could recognize, as JSON.
+fn shown(entries: &[&Value]) -> String {
+    let entries: Vec<String> = entries.iter().map(|entry| format!("`{entry}`")).collect();
+    entries.join(", ")
+}
+
+fn missing_note(
+    resource: &ResourceId,
+    destination: &Destination,
+    decision: &Decision<'_>,
+) -> Diagnostic {
+    let others = shown(&decision.unowned);
+    Diagnostic::warning(
+        ENTRY_MISSING,
+        format!("la entrada de `{resource}` ya no está en `{destination}`, y puede ser una de estas, editada: {others}"),
+        "si es una de ellas, sigue activa: quítala a mano cuando ya no la quieras",
+    )
+    .with_resource(resource.clone())
+}
+
 fn kept_note(
     resource: &ResourceId,
     reason: KeptReason,
-    paths: &[&RelPath],
+    destinations: &[Destination],
     mode: Mode,
-) -> Diagnostic {
+) -> Option<Diagnostic> {
     let (code, why) = match reason {
         KeptReason::Adopted => (KEPT_ADOPTED, "ya existía antes de Hydor"),
         KeptReason::Blocked => (KEPT_BLOCKED, "no se puede borrar sin riesgo"),
         KeptReason::Edited => (KEPT_EDITED, "alguien lo editó"),
+        KeptReason::Missing => return None,
     };
-    let paths: Vec<String> = paths.iter().map(|path| format!("`{path}`")).collect();
-    let paths = paths.join(", ");
+    let paths: Vec<String> = destinations.iter().map(|one| format!("`{one}`")).collect();
+    let is_active = destinations.iter().any(|one| one.pointer.is_some());
+    let active = if is_active { "; sigue activo" } else { "" };
+    let paths = format!("{}{active}", paths.join(", "));
     let (message, help) = match mode {
         Mode::Sync => (
             format!("Hydor deja de gestionar `{resource}` y lo conserva, porque {why}: {paths}"),
@@ -555,7 +1135,20 @@ fn kept_note(
             },
         ),
     };
-    Diagnostic::warning(code, message, help).with_resource(resource.clone())
+    Some(Diagnostic::warning(code, message, help).with_resource(resource.clone()))
+}
+
+/// Edit without its position, which depends on what the user has in the file.
+fn describe(edit: &JsonEdit) -> String {
+    match edit {
+        JsonEdit::Insert(value) => format!("nothing {}", json::hash(value)),
+        JsonEdit::Replace { old, value, .. } => format!("{old} {}", json::hash(value)),
+        JsonEdit::Remove { old, .. } | JsonEdit::Unset { old } => format!("{old} nothing"),
+        JsonEdit::Set { old, value } => {
+            let old = old.map_or_else(|| "nothing".to_owned(), |old| old.to_string());
+            format!("{old} {}", json::hash(value))
+        }
+    }
 }
 
 impl Plan {
@@ -571,12 +1164,20 @@ impl Plan {
                     field(format!("approve {}", request.hash));
                 }
                 for operation in &change.operations {
+                    if let FileOp::EditJson { edit, .. } = operation {
+                        field(format!(
+                            "json {} {}",
+                            operation.destination(),
+                            describe(edit)
+                        ));
+                        continue;
+                    }
                     let before = operation.before();
                     let after = match operation {
                         FileOp::Write {
                             bytes, executable, ..
                         } => format!("{} {executable}", ContentHash::of(bytes)),
-                        FileOp::Delete { .. } => "nothing".to_owned(),
+                        FileOp::Delete { .. } | FileOp::EditJson { .. } => "nothing".to_owned(),
                     };
                     let before =
                         before.map_or_else(|| "nothing".to_owned(), |hash| hash.to_string());
@@ -588,7 +1189,7 @@ impl Plan {
             }
             for blocker in &plan.blockers {
                 let code = blocker.diagnostic().code;
-                field(format!("block {} {code}", blocker.path));
+                field(format!("block {} {code}", blocker.destination));
             }
         }
         hasher.finish()
@@ -600,7 +1201,9 @@ impl Plan {
         let changes = self.targets.iter().flat_map(|plan| &plan.changes);
         let mut operations = changes.flat_map(|change| &change.operations);
         operations.any(|operation| match operation {
-            FileOp::Write { visibility, .. } => has_state || *visibility == Visibility::Shared,
+            FileOp::Write { visibility, .. } | FileOp::EditJson { visibility, .. } => {
+                has_state || *visibility == Visibility::Shared
+            }
             FileOp::Delete { .. } => true,
         })
     }
@@ -629,7 +1232,7 @@ impl Plan {
 impl Blocker {
     /// Explains the blocker to the user.
     pub fn diagnostic(&self) -> Diagnostic {
-        let path = &self.path;
+        let path = &self.destination;
         let found = match &self.reason {
             BlockerReason::Conflict => Diagnostic::error(
                 CONFLICT,
@@ -665,6 +1268,27 @@ impl Blocker {
                 format!("`{path}` no se puede crear: `{parent}` es un archivo"),
                 "mueve o borra ese archivo",
             ),
+            BlockerReason::InvalidJson(invalid) => Diagnostic::error(
+                INVALID_JSON,
+                format!("`{}`: {}", path.path, invalid.message),
+                "corrígelo en esa posición y repite la orden",
+            )
+            .at(Location {
+                file: path.path.to_string(),
+                line: invalid.line,
+                column: invalid.column,
+            }),
+            BlockerReason::EntryMissing(others) => Diagnostic::error(
+                ENTRY_MISSING,
+                format!(
+                    "la entrada de `{}` ya no está en `{path}`, y puede ser una de estas, editada: {}",
+                    self.resource,
+                    shown(&others.iter().collect::<Vec<_>>())
+                ),
+                format!(
+                    "si no lo es, añádela otra vez con `hydor sync --force={path}`; para conservar tu versión, quita el recurso del pack"
+                ),
+            ),
         };
         found.with_resource(self.resource.clone())
     }
@@ -675,6 +1299,8 @@ mod tests {
     use super::*;
     use crate::diagnostic::Location;
     use crate::id::{Name, ResourceKind};
+    use crate::target::{Grant, GrantKind};
+    use serde_json::json;
 
     fn path(text: &str) -> RelPath {
         RelPath::parse(text).unwrap()
@@ -705,18 +1331,31 @@ mod tests {
     }
 
     /// Project where every file belongs to the resource `a` unless it says otherwise.
+    const SETTINGS: &str = "s.json";
+
     #[derive(Default)]
     struct Case {
         desired: Vec<(&'static str, &'static str, &'static str)>,
         records: BTreeMap<RelPath, Record>,
+        entries: Vec<JsonRecord>,
+        keys: Vec<JsonRecord>,
+        wanted_keys: Vec<(&'static str, &'static str, &'static str)>,
+        wanted_entries: Vec<(&'static str, &'static str, &'static str)>,
         folders: BTreeSet<RelPath>,
         temps: Vec<RelPath>,
         observed: Observed,
         mode: Mode,
         force: Force,
+        /// Whether every resource runs something.
+        is_risky: bool,
     }
 
     impl Case {
+        fn runs_something(mut self) -> Self {
+            self.is_risky = true;
+            self
+        }
+
         fn wants(mut self, owner: &'static str, file: &'static str, text: &'static str) -> Self {
             self.desired.push((owner, file, text));
             self
@@ -740,6 +1379,39 @@ mod tests {
             self
         }
 
+        /// Wants an entry in an array of the JSON file.
+        fn wants_entry(
+            mut self,
+            owner: &'static str,
+            array: &'static str,
+            text: &'static str,
+        ) -> Self {
+            self.wanted_entries.push((owner, array, text));
+            self
+        }
+
+        fn knows_entry(mut self, owner: &str, array: &str, text: &str, origin: Origin) -> Self {
+            self.entries.push(JsonRecord {
+                file: path(SETTINGS),
+                pointer: JsonPointer::new([array]),
+                hash: json::hash(&json!(text)),
+                resource: resource(owner),
+                origin,
+            });
+            self
+        }
+
+        /// The JSON file has these entries in the array `x` and none in the others.
+        fn sees_entries(mut self, entries: &[&str]) -> Self {
+            let values = entries.iter().map(|text| json!(text)).collect();
+            let file = JsonFile {
+                arrays: BTreeMap::from([(JsonPointer::new(["x"]), values)]),
+                ..JsonFile::default()
+            };
+            self.observed.json.insert(path(SETTINGS), Ok(file));
+            self.sees(SETTINGS, present("json"))
+        }
+
         fn cleans(mut self) -> Self {
             self.mode = Mode::Clean;
             self
@@ -747,7 +1419,8 @@ mod tests {
 
         fn forces(mut self, file: Option<&str>) -> Self {
             self.force.managed = file.is_none();
-            self.force.destinations.extend(file.map(path));
+            let file = file.map(|file| Destination::parse(file).unwrap());
+            self.force.destinations.extend(file);
             self
         }
 
@@ -757,12 +1430,49 @@ mod tests {
                 visibility: Visibility::Private,
                 path: path(file),
                 source: Location::start(*file),
-                bytes: text.as_bytes().to_vec(),
-                executable: false,
+                content: Content::File {
+                    bytes: text.as_bytes().to_vec(),
+                    executable: false,
+                },
             });
-            let desired = DesiredState::new("loose", artifacts.collect(), BTreeMap::new());
+            let entries = self.wanted_entries.iter();
+            let entries = entries.map(|(owner, array, text)| Artifact {
+                resource: resource(owner),
+                visibility: Visibility::Private,
+                path: path(SETTINGS),
+                source: Location::start(SETTINGS),
+                content: Content::JsonEntry {
+                    array: JsonPointer::new([*array]),
+                    value: json!(text),
+                },
+            });
+            let keys = self.wanted_keys.iter();
+            let keys = keys.map(|(owner, key, text)| Artifact {
+                resource: resource(owner),
+                visibility: Visibility::Shared,
+                path: path(SETTINGS),
+                source: Location::start(SETTINGS),
+                content: Content::JsonKey {
+                    pointer: JsonPointer::new(["k", *key]),
+                    value: json!(text),
+                },
+            });
+            let artifacts = artifacts.chain(entries).chain(keys);
+            let owners = self.desired.iter().filter(|_| self.is_risky);
+            let grants = owners.map(|(owner, ..)| {
+                let grant = Grant {
+                    kind: GrantKind::RunsCommand,
+                    detail: "ls".to_owned(),
+                    context: None,
+                    location: Location::start("a"),
+                };
+                (resource(owner), vec![grant])
+            });
+            let desired = DesiredState::new("loose", artifacts.collect(), grants.collect());
             let current = Current {
                 records: &self.records,
+                keys: &self.keys,
+                entries: &self.entries,
                 folders: &self.folders,
                 temps: &self.temps,
                 observed: &self.observed,
@@ -783,6 +1493,21 @@ mod tests {
                     format!("{}{path}", if before.is_some() { "~" } else { "+" })
                 }
                 FileOp::Delete { path, .. } => format!("-{path}"),
+                FileOp::EditJson { edit, .. } => {
+                    let place = operation.destination();
+                    match edit {
+                        JsonEdit::Insert(value) => format!("+{place} {value}"),
+                        JsonEdit::Replace { index, value, .. } => {
+                            format!("~{place}[{index}] {value}")
+                        }
+                        JsonEdit::Remove { index, .. } => format!("-{place}[{index}]"),
+                        JsonEdit::Set { old, value } => {
+                            let sign = if old.is_some() { "~" } else { "+" };
+                            format!("{sign}{place} {value}")
+                        }
+                        JsonEdit::Unset { .. } => format!("-{place}"),
+                    }
+                }
             })
             .collect()
     }
@@ -830,7 +1555,7 @@ mod tests {
             .plan();
         assert_nothing(&plan);
         assert_eq!(plan.changes[0].action, Action::Adopt);
-        assert_eq!(plan.changes[0].adopted, [path("x")]);
+        assert_eq!(plan.changes[0].adopted, [path("x").into()]);
         assert_eq!(
             plan.records[&path("x")],
             record("a", "uno", Origin::Adopted)
@@ -1105,7 +1830,11 @@ mod tests {
                 .sees("s/same", present("dos"))
                 .plan();
             assert_eq!(operations(&plan), Vec::<String>::new());
-            let files: Vec<&str> = plan.kept.iter().map(|kept| kept.path.as_str()).collect();
+            let files: Vec<&str> = plan
+                .kept
+                .iter()
+                .map(|kept| kept.destination.path.as_str())
+                .collect();
             assert_eq!(files, ["s/same", "s/x"]);
             assert!(plan.kept.iter().all(|kept| kept.reason == reason));
             let records: Vec<&str> = plan.records.keys().map(RelPath::as_str).collect();
@@ -1183,6 +1912,379 @@ mod tests {
         assert_eq!(shared.plan().blockers[0].reason, blocked);
         let foreign = case().sees("docs/b", found(&["Docs/a"]));
         assert_eq!(foreign.plan().blockers[0].reason, blocked);
+    }
+
+    #[test]
+    fn asks_for_what_is_already_there() {
+        let case = Case::default().wants("a", "x", "uno").created("x", "uno");
+        let case = case.sees("x", present("uno"));
+        assert_nothing(&case.plan());
+        let plan = case.runs_something().plan();
+        assert_eq!(plan.changes[0].action, Action::Approve);
+        assert!(plan.changes[0].trust.is_some());
+    }
+
+    #[test]
+    fn a_blocked_resource_does_not_only_need_an_approval() {
+        let case = Case::default().wants("a", "x", "uno");
+        let case = case.sees("x", present("mío")).runs_something();
+        let plan = case.plan();
+        assert_eq!((plan.changes.len(), plan.blockers.len()), (0, 1));
+    }
+
+    #[test]
+    fn plan_hash_covers_what_is_approved() {
+        let hash = |text| {
+            let case = Case::default().wants("a", "x", text).runs_something();
+            let targets = vec![case.sees("x", present(text)).plan()];
+            Plan { targets }.hash()
+        };
+        assert_eq!(hash("uno"), hash("uno"));
+        assert_ne!(hash("uno"), hash("dos"));
+    }
+
+    /// One row for a key: what is wanted, registered and there, what is forced and the result.
+    type KeyRow<'a> = (
+        Option<&'static str>,
+        Option<(&'a str, Origin)>,
+        Option<&'a str>,
+        Option<Option<&'a str>>,
+        Result<(&'a [&'a str], Option<Origin>), Code>,
+    );
+
+    #[test]
+    fn json_key_rows() {
+        use Origin::{Adopted, Created};
+        const KEY: &str = "s.json#/k/a";
+        let rows: &[KeyRow<'_>] = &[
+            (
+                Some("D"),
+                None,
+                None,
+                None,
+                Ok((&["+s.json#/k/a \"D\""], Some(Created))),
+            ),
+            (Some("D"), None, Some("D"), None, Ok((&[], Some(Adopted)))),
+            (Some("D"), None, Some("x"), None, Err(CONFLICT)),
+            (Some("D"), None, Some("x"), Some(None), Err(CONFLICT)),
+            (
+                Some("D"),
+                None,
+                Some("x"),
+                Some(Some(KEY)),
+                Ok((&["~s.json#/k/a \"D\""], Some(Created))),
+            ),
+            (
+                Some("D"),
+                Some(("D", Created)),
+                None,
+                None,
+                Ok((&["+s.json#/k/a \"D\""], Some(Created))),
+            ),
+            (
+                Some("D"),
+                Some(("D", Created)),
+                Some("D"),
+                None,
+                Ok((&[], Some(Created))),
+            ),
+            (
+                Some("D"),
+                Some(("S", Created)),
+                Some("D"),
+                None,
+                Ok((&[], Some(Adopted))),
+            ),
+            (
+                Some("D"),
+                Some(("S", Adopted)),
+                Some("S"),
+                None,
+                Ok((&["~s.json#/k/a \"D\""], Some(Adopted))),
+            ),
+            (Some("D"), Some(("S", Created)), Some("x"), None, Err(DRIFT)),
+            (
+                Some("D"),
+                Some(("S", Created)),
+                Some("x"),
+                Some(None),
+                Ok((&["~s.json#/k/a \"D\""], Some(Created))),
+            ),
+            (None, Some(("S", Created)), None, None, Ok((&[], None))),
+            (
+                None,
+                Some(("S", Created)),
+                Some("S"),
+                None,
+                Ok((&["-s.json#/k/a"], None)),
+            ),
+            (
+                None,
+                Some(("S", Created)),
+                Some("x"),
+                None,
+                Err(KEPT_EDITED),
+            ),
+            (
+                None,
+                Some(("S", Created)),
+                Some("x"),
+                Some(None),
+                Ok((&["-s.json#/k/a"], None)),
+            ),
+            (
+                None,
+                Some(("S", Adopted)),
+                Some("S"),
+                None,
+                Err(KEPT_ADOPTED),
+            ),
+        ];
+        for (index, (wanted, known, found, force, expected)) in rows.iter().enumerate() {
+            let mut case = Case::default().sees_entries(&[]);
+            case.wanted_keys.extend(wanted.map(|text| ("a", "a", text)));
+            case.keys.extend(known.map(|(text, origin)| JsonRecord {
+                file: path(SETTINGS),
+                pointer: JsonPointer::new(["k", "a"]),
+                hash: json::hash(&json!(text)),
+                resource: resource("a"),
+                origin,
+            }));
+            if let Some(Ok(file)) = case.observed.json.get_mut(&path(SETTINGS)) {
+                let value = found.map(|text| (JsonPointer::new(["k", "a"]), json!(text)));
+                file.keys.extend(value);
+            }
+            if let Some(force) = force {
+                case = case.forces(*force);
+            }
+            let plan = case.plan();
+            match expected {
+                Ok((written, origin)) => {
+                    assert_eq!(operations(&plan), *written, "row {index}");
+                    let found = plan.keys.first().map(|key| key.origin);
+                    assert_eq!(
+                        (found, plan.blockers.len(), plan.kept.len()),
+                        (*origin, 0, 0)
+                    );
+                }
+                Err(code) => {
+                    let blockers = plan
+                        .blockers
+                        .iter()
+                        .map(|blocker| blocker.diagnostic().code);
+                    let notes = plan.notes.iter().map(|note| note.code);
+                    let codes: Vec<Code> = blockers.chain(notes).collect();
+                    assert_eq!(
+                        (codes, operations(&plan)),
+                        (vec![*code], Vec::new()),
+                        "row {index}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keys_of_a_file_that_cannot_be_used() {
+        let link = Observation::Blocked(BlockReason::Symlink(path(SETTINGS)));
+        let mut case = Case::default().sees(SETTINGS, link);
+        case.wanted_keys.push(("a", "a", "D"));
+        assert_eq!(case.plan().blockers[0].diagnostic().code, BLOCKED_PATH);
+        let mut case = Case::default().sees(SETTINGS, present("json"));
+        case.wanted_keys.extend([("a", "a", "D"), ("b", "b", "D")]);
+        let invalid = InvalidJson {
+            line: 1,
+            column: 1,
+            message: "roto".to_owned(),
+        };
+        case.observed.json.insert(path(SETTINGS), Err(invalid));
+        let plan = case.plan();
+        assert_eq!(
+            (plan.blockers.len(), plan.blockers[0].diagnostic().code),
+            (1, INVALID_JSON)
+        );
+    }
+
+    #[test]
+    fn entries_are_added_changed_and_removed() {
+        let case = || Case::default().sees_entries(&["mío", "S", "T"]);
+        let known = |case: Case| {
+            let case = case.knows_entry("a", "x", "S", Origin::Created);
+            case.knows_entry("b", "x", "T", Origin::Created)
+        };
+        let plan = case().wants_entry("a", "x", "D").plan();
+        assert_eq!(operations(&plan), ["+s.json#/x \"D\""]);
+        assert_eq!(plan.changes[0].action, Action::Create);
+        let plan = known(case().wants_entry("a", "x", "D")).plan();
+        assert_eq!(operations(&plan), ["~s.json#/x[1] \"D\"", "-s.json#/x[2]"]);
+        let actions: Vec<Action> = plan.changes.iter().map(|change| change.action).collect();
+        assert_eq!(actions, [Action::Update, Action::Delete]);
+        assert_eq!(plan.entries.len(), 1);
+        assert_nothing(&known(case().wants_entry("a", "x", "S").wants_entry("b", "x", "T")).plan());
+        let mut other = known(case().wants_entry("a", "x", "D"));
+        let hash = |case: &Case| {
+            Plan {
+                targets: vec![case.plan()],
+            }
+            .hash()
+        };
+        let before = hash(&other);
+        other = other.sees_entries(&["mío", "otra", "S", "T"]);
+        assert_eq!(hash(&other), before);
+    }
+
+    #[test]
+    fn entries_in_a_new_file_have_nothing_before() {
+        let plan = Case::default().wants_entry("a", "x", "D").plan();
+        assert_eq!(plan.changes[0].operations[0].before(), None);
+        let whole = Plan {
+            targets: vec![plan],
+        };
+        assert!(whole.has_changes(true) && !whole.has_changes(false));
+    }
+
+    #[test]
+    fn event_change_moves_entry() {
+        let case = Case::default()
+            .sees_entries(&["S"])
+            .wants_entry("a", "y", "S");
+        let plan = case.knows_entry("a", "x", "S", Origin::Created).plan();
+        assert_eq!(operations(&plan), ["-s.json#/x[0]", "+s.json#/y \"S\""]);
+        assert_eq!(plan.changes[0].action, Action::Update);
+    }
+
+    #[test]
+    fn row_a01_registers_as_adopted() {
+        let plan = Case::default()
+            .sees_entries(&["D"])
+            .wants_entry("a", "x", "D")
+            .plan();
+        assert_eq!(plan.changes[0].action, Action::Adopt);
+        assert_eq!(plan.entries[0].origin, Origin::Adopted);
+        assert!(
+            !Plan {
+                targets: vec![plan]
+            }
+            .has_changes(true)
+        );
+    }
+
+    #[test]
+    fn row_a08_blocks_unless_forced() {
+        let case = || {
+            let case = Case::default()
+                .sees_entries(&["mío"])
+                .wants_entry("a", "x", "D");
+            case.knows_entry("a", "x", "D", Origin::Created)
+        };
+        let plan = case().plan();
+        let expected = BlockerReason::EntryMissing(vec![json!("mío")]);
+        assert_eq!(blocked_by(&plan), expected);
+        let found = plan.blockers[0].diagnostic();
+        assert_eq!(found.code, ENTRY_MISSING);
+        assert!(found.message.contains("\"mío\""), "{}", found.message);
+        for force in [None, Some("s.json#/x")] {
+            assert_eq!(
+                operations(&case().forces(force).plan()),
+                ["+s.json#/x \"D\""]
+            );
+        }
+        assert_eq!(case().forces(Some("s.json#/y")).plan().blockers.len(), 1);
+    }
+
+    #[test]
+    fn row_a10_keeps_the_whole_resource() {
+        let case = || {
+            let case = Case::default()
+                .sees_entries(&["S"])
+                .created("script", "uno");
+            let case = case.sees("script", present("uno"));
+            case.knows_entry("a", "x", "S", Origin::Adopted)
+        };
+        let plan = case().plan();
+        assert_eq!((operations(&plan), kept(&plan)), (Vec::new(), KEPT_ADOPTED));
+        assert_eq!(
+            (plan.kept.len(), plan.entries.len(), plan.records.len()),
+            (2, 0, 0)
+        );
+        assert!(plan.notes[0].message.contains("sigue activo"));
+        let plan = case().cleans().plan();
+        assert_eq!((plan.entries.len(), plan.records.len()), (1, 1));
+        let forced = case().cleans().forces(None).plan();
+        assert_eq!(operations(&forced), ["-s.json#/x[0]", "-script"]);
+    }
+
+    #[test]
+    fn row_a11_keeps_what_an_edited_entry_could_use() {
+        let case = |entries| {
+            let case = Case::default()
+                .sees_entries(entries)
+                .created("script", "uno");
+            let case = case.sees("script", present("uno"));
+            case.knows_entry("a", "x", "S", Origin::Created)
+        };
+        assert_eq!(operations(&case(&[]).plan()), ["-script"]);
+        let plan = case(&["editada"]).plan();
+        assert_eq!((operations(&plan), plan.kept.len()), (Vec::new(), 2));
+        assert_eq!((plan.notes.len(), plan.notes[0].code), (1, ENTRY_MISSING));
+        let forced = case(&["editada"]).cleans().forces(None).plan();
+        assert_eq!(operations(&forced), ["-script"]);
+        assert_eq!(
+            (forced.notes.len(), forced.notes[0].code),
+            (1, ENTRY_MISSING)
+        );
+        assert_eq!(forced.entries, []);
+    }
+
+    #[test]
+    fn row_13_blocks_once_per_file() {
+        let invalid = InvalidJson {
+            line: 2,
+            column: 3,
+            message: "roto".to_owned(),
+        };
+        let case = Case::default()
+            .wants_entry("a", "x", "D")
+            .wants_entry("b", "y", "D");
+        let mut case = case.knows_entry("c", "x", "S", Origin::Created);
+        case.observed
+            .json
+            .insert(path(SETTINGS), Err(invalid.clone()));
+        let case = case.sees(SETTINGS, present("json")).forces(None);
+        let plan = case.plan();
+        assert_eq!(plan.blockers.len(), 1);
+        assert_eq!(plan.blockers[0].reason, BlockerReason::InvalidJson(invalid));
+        let at = plan.blockers[0].diagnostic().location.unwrap();
+        assert_eq!((at.file.as_str(), at.line, at.column), (SETTINGS, 2, 3));
+        assert_eq!(case.cleans().plan().blockers.len(), 1);
+    }
+
+    #[test]
+    fn rows_12_and_14_apply_to_json_files() {
+        let link = || Observation::Blocked(BlockReason::Symlink(path(SETTINGS)));
+        let case = Case::default()
+            .wants_entry("a", "x", "D")
+            .sees(SETTINGS, link());
+        let plan = case.plan();
+        assert_eq!(plan.blockers[0].diagnostic().code, BLOCKED_PATH);
+        let case = Case::default().knows_entry("a", "x", "S", Origin::Created);
+        assert_eq!(kept(&case.sees(SETTINGS, link()).plan()), KEPT_BLOCKED);
+        let same = Case::default()
+            .wants_entry("a", "x", "S")
+            .sees(SETTINGS, link());
+        let plan = same.knows_entry("a", "x", "S", Origin::Created).plan();
+        assert_eq!((plan.blockers.len(), plan.kept.len()), (1, 0));
+    }
+
+    #[test]
+    fn destinations_read_what_they_write() {
+        for text in ["a/b.md", "s.json", "s.json#/hooks/Stop", "a#/b.md"] {
+            assert_eq!(Destination::parse(text).unwrap().to_string(), text);
+        }
+        assert_eq!(Destination::parse("a#/b.md").unwrap().pointer, None);
+        for text in ["", "../s.json#/a", "s.json#a"] {
+            assert!(Destination::parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

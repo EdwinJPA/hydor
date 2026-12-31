@@ -4,7 +4,10 @@ use std::io;
 
 use hydor_core::diagnostic::{Diagnostic, Severity};
 use hydor_core::id::is_invisible;
-use hydor_core::reconcile::{Action, Blocker, Change, FileOp, KeptReason, Plan, TargetPlan};
+use hydor_core::json::JsonEdit;
+use hydor_core::reconcile::{
+    Action, Blocker, Change, Destination, FileOp, KeptReason, Plan, TargetPlan,
+};
 use hydor_core::target::GrantKind;
 use hydor_core::trust::{TrustReason, TrustRequest};
 use serde::Serialize;
@@ -91,6 +94,7 @@ struct TrustView {
 struct GrantView {
     kind: &'static str,
     detail: String,
+    context: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -292,6 +296,7 @@ fn trust_view(request: &TrustRequest) -> TrustView {
             GrantKind::UnknownField => "unknown_field",
         },
         detail: grant.detail.clone(),
+        context: grant.context.clone(),
     });
     TrustView {
         reason: match request.reason {
@@ -304,20 +309,33 @@ fn trust_view(request: &TrustRequest) -> TrustView {
 
 fn operation_view(operation: &FileOp, replaced: Option<&Replaced>) -> OperationView {
     let text = |bytes: &Vec<u8>| as_text(bytes).map(str::to_owned);
-    let diff = replaced.map(|replaced| DiffView {
-        before: replaced.get(operation.path()).and_then(text),
-        after: match operation {
-            FileOp::Write { bytes, .. } => text(bytes),
-            FileOp::Delete { .. } => None,
+    let diff = replaced.map(|replaced| match operation {
+        FileOp::Write { path, bytes, .. } => DiffView {
+            before: replaced.files.get(path).and_then(text),
+            after: text(bytes),
         },
+        FileOp::Delete { path, .. } => DiffView {
+            before: replaced.files.get(path).and_then(text),
+            after: None,
+        },
+        FileOp::EditJson { .. } => {
+            let (before, after) = replaced.entry(operation);
+            DiffView { before, after }
+        }
     });
+    let destination = operation.destination();
     OperationView {
         op: match operation {
             FileOp::Write { .. } => "write",
             FileOp::Delete { .. } => "delete",
+            FileOp::EditJson {
+                edit: JsonEdit::Remove { .. } | JsonEdit::Unset { .. },
+                ..
+            } => "remove_json",
+            FileOp::EditJson { .. } => "merge_json",
         },
-        path: operation.path().to_string(),
-        pointer: None,
+        path: destination.path.to_string(),
+        pointer: destination.pointer.map(|pointer| pointer.to_string()),
         diff,
     }
 }
@@ -328,10 +346,10 @@ pub(crate) fn clean(plan: &Plan) -> CleanView {
     let operations = changes.flat_map(|change| &change.operations);
     let kept = plan.targets.iter().flat_map(|plan| &plan.kept);
     let kept = kept.map(|kept| KeptView {
-        path: kept.path.to_string(),
-        pointer: None,
+        path: kept.destination.path.to_string(),
+        pointer: pointer(&kept.destination),
         reason: match kept.reason {
-            KeptReason::Edited => "edited",
+            KeptReason::Edited | KeptReason::Missing => "edited",
             KeptReason::Adopted => "adopted",
             KeptReason::Blocked => "blocked",
         },
@@ -348,9 +366,13 @@ fn blocker_view(blocker: &Blocker) -> BlockerView {
     BlockerView {
         code: blocker.diagnostic().code.as_str(),
         resource: blocker.resource.to_string(),
-        path: blocker.path.to_string(),
-        pointer: None,
+        path: blocker.destination.path.to_string(),
+        pointer: pointer(&blocker.destination),
     }
+}
+
+fn pointer(destination: &Destination) -> Option<String> {
+    destination.pointer.as_ref().map(ToString::to_string)
 }
 
 /// Result of `hydor sync`.

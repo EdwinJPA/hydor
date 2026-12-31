@@ -3,7 +3,7 @@
 use hydor_core::diagnostic::Location;
 use hydor_core::id::RelPath;
 use hydor_core::ir::Meta;
-use hydor_core::target::{Artifact, Visibility};
+use hydor_core::target::{Artifact, Content, Visibility};
 use serde_json::Value;
 
 use crate::frontmatter;
@@ -20,7 +20,9 @@ pub(crate) fn single(
         visibility: Visibility::Private,
         path: RelPath::fixed(folder).join(&meta.id.name.to_file("md")),
         source: Location::start(&meta.file),
-        bytes: frontmatter::markdown(fields, body),
-        executable: false,
+        content: Content::File {
+            bytes: frontmatter::markdown(fields, body),
+            executable: false,
+        },
     }
 }

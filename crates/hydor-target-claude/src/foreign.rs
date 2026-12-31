@@ -1,26 +1,39 @@
 //! Commands that use files of another resource. Those could change without asking again.
 
-/// First path inside `.claude/` that a command uses and that is not of its resource. `own` is the
-/// folder of the resource, if it has one.
-pub(crate) fn path<'a>(command: &'a str, own: Option<&str>) -> Option<&'a str> {
-    let lower = command.to_ascii_lowercase();
+/// A path inside `.claude/` that a command uses and that is not of its resource. `own` is the
+/// folder of the resource, if it has one. Quotes and escapes do not hide it. Other tricks do, such as
+/// changing folder first: whoever approves the command sees them.
+pub(crate) fn path(command: &str, own: Option<&str>) -> Option<String> {
     let own: Vec<&str> = own.into_iter().flat_map(|own| own.split('/')).collect();
+    let unquoted = command.replace(['"', '\''], "");
+    let unescaped = unquoted.replace('\\', "");
+    let texts = [command, &unquoted, &unescaped];
+    let found = texts.iter().find_map(|text| find(text, &own));
+    found.map(str::to_owned)
+}
+
+fn find<'a>(text: &'a str, own: &[&str]) -> Option<&'a str> {
+    let lower = text.to_ascii_lowercase();
     let starts = MARKERS.iter().flat_map(|(marker, is_own)| {
         let found = lower.match_indices(marker);
         found.map(move |(start, _)| (start, start + marker.len(), *is_own))
     });
-    let mut foreign: Vec<&str> = starts
-        .filter(|(start, end, _)| is_whole_name(&lower, *start, *end))
-        .filter_map(|(start, end, is_own)| {
-            let rest = &lower[end..];
-            let length = rest.find(is_end).unwrap_or(rest.len());
-            let base: &[&str] = if is_own { &own } else { &[CONFIGURATION] };
-            let is_foreign = !stays_in(base, &rest[..length], &own);
-            is_foreign.then(|| &command[start..end + length])
-        })
-        .collect();
-    foreign.sort_by_key(|path| path.as_ptr());
-    foreign.first().copied()
+    let mut starts: Vec<(usize, usize, bool)> = starts.collect();
+    starts.sort_unstable();
+    let mut already_read = 0;
+    for (start, end, is_own) in starts {
+        if start < already_read || !is_whole_name(&lower, start, end) {
+            continue;
+        }
+        let rest = &lower[end..];
+        let length = rest.find(is_end).unwrap_or(rest.len());
+        let base: &[&str] = if is_own { own } else { &[CONFIGURATION] };
+        already_read = end + length;
+        if !stays_in(base, &rest[..length], own) {
+            return Some(&text[start..already_read]);
+        }
+    }
+    None
 }
 
 const CONFIGURATION: &str = ".claude";
@@ -37,7 +50,7 @@ fn is_whole_name(text: &str, start: usize, end: usize) -> bool {
 }
 
 fn is_end(character: char) -> bool {
-    character.is_whitespace() || "\"'`;|&()<>,".contains(character)
+    character.is_whitespace() || "\"'`;|&()<>,:=".contains(character)
 }
 
 /// Whether a path that starts at `base` ends inside the folder `own`.
@@ -93,8 +106,14 @@ mod tests {
             ("ls .claude/skills/a/x .claude/rules/y", ".claude/rules/y"),
             ("ls .claude/skills", ".claude/skills"),
         ] {
-            assert_eq!(path(command, OWN), Some(expected), "{command}");
+            assert_eq!(path(command, OWN).as_deref(), Some(expected), "{command}");
         }
+    }
+
+    #[test]
+    fn finds_the_second_path_of_a_word() {
+        let command = "PATH=.claude/skills/a/x:.claude/skills/b/x";
+        assert_eq!(path(command, OWN).as_deref(), Some(".claude/skills/b/x"));
     }
 
     #[test]
@@ -110,8 +129,21 @@ mod tests {
             ),
             ("${CLAUDE_SKILL_DIR}/../b/x", "CLAUDE_SKILL_DIR}/../b/x"),
         ] {
-            assert_eq!(path(command, OWN), Some(expected), "{command}");
+            assert_eq!(path(command, OWN).as_deref(), Some(expected), "{command}");
         }
+    }
+
+    #[test]
+    fn quotes_and_escapes_hide_nothing() {
+        for command in [
+            "bash \"${CLAUDE_SKILL_DIR}\"/../b/run.sh",
+            "bash .claude/skills/a/\"../b/run.sh\"",
+            "bash .cl\"\"aude/skills/b/run.sh",
+            "bash .cla\\ude/skills/b/run.sh",
+        ] {
+            assert!(path(command, OWN).is_some(), "{command}");
+        }
+        assert_eq!(path("bash \"${CLAUDE_SKILL_DIR}\"/run.sh", OWN), None);
     }
 
     #[test]

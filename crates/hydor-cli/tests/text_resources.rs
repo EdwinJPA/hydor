@@ -90,5 +90,5 @@ fn reference_pack_has_every_kind() {
         .map(|found| found["kind"].as_str().unwrap().to_owned())
         .collect();
     kinds.dedup();
-    assert_eq!(kinds, ["rule", "skill", "agent", "command"]);
+    assert_eq!(kinds, ["rule", "skill", "agent", "command", "hook", "mcp"]);
 }

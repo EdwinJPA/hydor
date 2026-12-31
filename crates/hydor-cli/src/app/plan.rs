@@ -5,8 +5,11 @@ use std::path::Path;
 
 use hydor_core::diagnostic::Checked;
 use hydor_core::id::RelPath;
-use hydor_core::reconcile::Force;
+use hydor_core::json::{JsonEdit, JsonFile};
+use hydor_core::reconcile::{FileOp, Force, Observation, Observed};
+use hydor_fs::observe::observe_json;
 use hydor_fs::store::read;
+use serde_json::Value;
 
 use super::project::{Project, Sources, prepare, read_manifest};
 use super::{Exit, Outcome, Place};
@@ -19,7 +22,44 @@ pub(crate) struct Report {
 }
 
 /// Content that the disk has now at the destinations of a plan.
-pub(crate) type Replaced = BTreeMap<RelPath, Vec<u8>>;
+#[derive(Debug, Default)]
+pub(crate) struct Replaced {
+    /// Whole files.
+    pub(crate) files: BTreeMap<RelPath, Vec<u8>>,
+    /// Content of the JSON files that the user also edits.
+    json: BTreeMap<RelPath, JsonFile>,
+}
+
+impl Replaced {
+    /// Key or entry before and after an edit, as JSON.
+    pub(crate) fn entry(&self, operation: &FileOp) -> (Option<String>, Option<String>) {
+        let FileOp::EditJson {
+            path,
+            pointer,
+            edit,
+            ..
+        } = operation
+        else {
+            return (None, None);
+        };
+        let shown = |value: &Value| format!("{value:#}\n");
+        let file = self.json.get(path);
+        let old = |index: usize| file?.entries(pointer).get(index).map(shown);
+        match edit {
+            JsonEdit::Insert(value) => (None, Some(shown(value))),
+            JsonEdit::Replace { index, value, .. } => (old(*index), Some(shown(value))),
+            JsonEdit::Remove { index, .. } => (old(*index), None),
+            JsonEdit::Set { value, .. } => {
+                let old = file.and_then(|file| file.keys.get(pointer));
+                (old.map(shown), Some(shown(value)))
+            }
+            JsonEdit::Unset { .. } => {
+                let old = file.and_then(|file| file.keys.get(pointer));
+                (old.map(shown), None)
+            }
+        }
+    }
+}
 
 /// Plans the project in a folder.
 pub(crate) fn run(place: &Place, check: bool, diff: bool) -> Outcome<Report> {
@@ -52,13 +92,27 @@ pub(crate) fn run(place: &Place, check: bool, diff: bool) -> Outcome<Report> {
 
 /// One that cannot be read anymore counts as absent: a plan writes nothing.
 fn read_replaced(root: &Path, project: &Project) -> Replaced {
+    let mut replaced = Replaced::default();
+    let mut observed = Observed::default();
+    let mut places = Vec::new();
     let changes = project.plan.targets.iter().flat_map(|plan| &plan.changes);
-    let operations = changes.flat_map(|change| &change.operations);
-    let existing = operations.filter(|operation| operation.before().is_some());
-    let contents = existing.filter_map(|operation| {
+    for operation in changes.flat_map(|change| &change.operations) {
         let path = operation.path();
-        let bytes = read(root, path.as_str()).ok().flatten()?;
-        Some((path.clone(), bytes))
-    });
-    contents.collect()
+        if let FileOp::EditJson { .. } = operation {
+            places.extend(operation.place().map(|place| (path, place)));
+            let hash = operation.before().map(Observation::Present);
+            observed.files.extend(hash.map(|hash| (path.clone(), hash)));
+        } else if operation.before().is_some()
+            && let Ok(Some(bytes)) = read(root, path.as_str())
+        {
+            replaced.files.insert(path.clone(), bytes);
+        }
+    }
+    if observe_json(root, &mut observed, places).is_ok() {
+        let files = observed.json.into_iter();
+        replaced.json = files
+            .filter_map(|(path, file)| Some((path, file.ok()?)))
+            .collect();
+    }
+    replaced
 }

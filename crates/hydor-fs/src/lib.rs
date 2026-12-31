@@ -3,5 +3,6 @@
 pub mod apply;
 pub mod approvals;
 mod atomic;
+mod json_edit;
 pub mod observe;
 pub mod store;

@@ -17,7 +17,9 @@ expression: "sandbox.text(\".hydor/state.json\")"
           "resource": "p:skill/review",
           "origin": "created"
         }
-      }
+      },
+      "json_keys": [],
+      "json_entries": []
     }
   },
   "created": {
@@ -26,7 +28,8 @@ expression: "sandbox.text(\".hydor/state.json\")"
       ".claude/skills",
       ".claude/skills/review",
       ".claude/skills/review/docs"
-    ]
+    ],
+    "json_containers": []
   },
   "pending": null
 }

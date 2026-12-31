@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use hydor_core::diagnostic::{Code, Diagnostic};
 use hydor_core::id::{ContentHash, RelPath, fold_case};
+use hydor_core::json::{InvalidJson, JsonPlace};
 use hydor_core::reconcile::{BlockReason, Observation, Observed};
+
+use crate::json_edit;
 
 /// A file or folder of the project cannot be read or written.
 pub const IO: Code = Code::new("fs.io");
@@ -32,6 +35,40 @@ pub fn observe<'a>(
         observed.files.insert(destination.clone(), found);
     }
     Ok(observed)
+}
+
+/// Reads some places of JSON files that were already looked at.
+///
+/// # Errors
+///
+/// Fails if a file exists and cannot be read. One that is not valid JSON is part of the result.
+pub fn observe_json<'a>(
+    root: &Path,
+    observed: &mut Observed,
+    places: impl IntoIterator<Item = (&'a RelPath, JsonPlace<'a>)>,
+) -> Result<(), Diagnostic> {
+    let mut files: BTreeMap<&RelPath, Vec<JsonPlace<'_>>> = BTreeMap::new();
+    for (file, place) in places {
+        files.entry(file).or_default().push(place);
+    }
+    for (file, places) in files {
+        let Observation::Present(_) = observed.at(file) else {
+            continue;
+        };
+        let bytes = fs::read(root.join(file.as_str())).map_err(|error| io_error(file, &error))?;
+        let found = Observation::Present(ContentHash::of(&bytes));
+        observed.files.insert(file.clone(), found);
+        let content = match std::str::from_utf8(&bytes) {
+            Ok(text) => json_edit::read(text, places),
+            Err(_) => Err(InvalidJson {
+                line: 1,
+                column: 1,
+                message: "no es UTF-8".to_owned(),
+            }),
+        };
+        observed.json.insert(file.clone(), content);
+    }
+    Ok(())
 }
 
 /// Names inside each folder, by their form without case.

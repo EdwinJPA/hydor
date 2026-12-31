@@ -56,7 +56,7 @@ fn json_never_prompts() {
     let change = &data["targets"][0]["changes"][0];
     assert_eq!(change["action"], "create");
     let detail = "Bash(.claude/skills/review/run.sh)";
-    let grants = json!([{"kind": "widens_permissions", "detail": detail}]);
+    let grants = json!([{"kind": "widens_permissions", "detail": detail, "context": null}]);
     assert_eq!(change["trust"], json!({"reason": "new", "grants": grants}));
 }
 

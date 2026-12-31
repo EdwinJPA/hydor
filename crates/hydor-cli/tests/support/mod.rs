@@ -120,10 +120,15 @@ pub fn run_in(folder: &Path, args: &[&str]) -> Run {
 }
 
 pub fn run_with(folder: &Path, args: &[&str], data: &Path) -> Run {
+    run_with_env(folder, args, data, &[])
+}
+
+pub fn run_with_env(folder: &Path, args: &[&str], data: &Path, env: &[(&str, &str)]) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_hydor"))
         .args(args)
         .current_dir(folder)
         .env("HYDOR_DATA_DIR", data)
+        .envs(env.iter().copied())
         .env_remove("NO_COLOR")
         .output()
         .unwrap();

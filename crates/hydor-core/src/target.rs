@@ -5,7 +5,11 @@ use std::collections::BTreeMap;
 use crate::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings, Location};
 use crate::id::{RelPath, ResourceId, TargetId};
 use crate::ir::Ir;
+use crate::json::{JsonPlace, JsonPointer};
 use crate::manifest::TargetOptions;
+use crate::reconcile::Destination;
+
+use serde_json::Value;
 
 /// Two resources would write to the same place.
 pub const DESTINATION_COLLISION: Code = Code::new("target.destination_collision");
@@ -20,6 +24,11 @@ pub trait Target {
 
     /// Whether this target could generate that file. A state that registers any other is rejected.
     fn may_own(&self, path: &RelPath) -> bool;
+
+    /// Whether this target could put something in that place of a JSON file.
+    fn may_edit(&self, _file: &RelPath, _place: JsonPlace<'_>) -> bool {
+        false
+    }
 
     /// Translates the model into what must exist on disk.
     ///
@@ -52,10 +61,53 @@ pub struct Artifact {
     pub path: RelPath,
     /// File of the pack that it comes from.
     pub source: Location,
-    /// Whole content of the file.
-    pub bytes: Vec<u8>,
-    /// Whether it can be executed.
-    pub executable: bool,
+    /// What goes there.
+    pub content: Content,
+}
+
+/// What an artifact puts in its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    /// The whole file.
+    File {
+        /// Content.
+        bytes: Vec<u8>,
+        /// Whether it can be executed.
+        executable: bool,
+    },
+    /// One key of an object of a JSON file that the user also edits.
+    JsonKey {
+        /// The key.
+        pointer: JsonPointer,
+        /// Its value.
+        value: Value,
+    },
+    /// One entry of an array of a JSON file that the user also edits.
+    JsonEntry {
+        /// The array.
+        array: JsonPointer,
+        /// The entry.
+        value: Value,
+    },
+}
+
+impl Artifact {
+    /// Where it goes.
+    pub fn destination(&self) -> Destination {
+        Destination {
+            path: self.path.clone(),
+            pointer: self.place().map(|place| place.pointer().clone()),
+        }
+    }
+
+    /// Where it goes inside its file, unless it is the whole file.
+    pub fn place(&self) -> Option<JsonPlace<'_>> {
+        match &self.content {
+            Content::File { .. } => None,
+            Content::JsonKey { pointer, .. } => Some(JsonPlace::Key(pointer)),
+            Content::JsonEntry { array, .. } => Some(JsonPlace::Array(array)),
+        }
+    }
 }
 
 /// Whether the team commits an artifact.
@@ -74,6 +126,8 @@ pub struct Grant {
     pub kind: GrantKind,
     /// The command or the permission, as it will be applied.
     pub detail: String,
+    /// When and how it runs, if that is not obvious.
+    pub context: Option<String>,
     /// Where the pack declares it.
     pub location: Location,
 }
@@ -100,7 +154,11 @@ impl DesiredState {
         mut artifacts: Vec<Artifact>,
         grants: BTreeMap<ResourceId, Vec<Grant>>,
     ) -> Result<Self, Diagnostics> {
-        artifacts.sort_by(|a, b| a.path.cmp(&b.path));
+        let place = |artifact: &Artifact| {
+            let pointer = artifact.place().map(|place| place.pointer().clone());
+            (artifact.path.clone(), pointer, artifact.resource.clone())
+        };
+        artifacts.sort_by_cached_key(place);
         let mut findings = Findings::default();
         let mut files: BTreeMap<String, &Artifact> = BTreeMap::new();
         let mut folders: BTreeMap<String, (RelPath, &Artifact)> = BTreeMap::new();
@@ -113,6 +171,17 @@ impl DesiredState {
                 }
             }
             if let Some(other) = files.insert(artifact.path.case_key(), artifact) {
+                let share = other.place().is_some() && artifact.place().is_some();
+                if !share || other.path != artifact.path {
+                    findings.push(collision(other, artifact));
+                }
+            }
+        }
+        let mut keys: BTreeMap<(&RelPath, &JsonPointer), &Artifact> = BTreeMap::new();
+        for artifact in &artifacts {
+            if let Content::JsonKey { pointer, .. } = &artifact.content
+                && let Some(other) = keys.insert((&artifact.path, pointer), artifact)
+            {
                 findings.push(collision(other, artifact));
             }
         }
@@ -181,8 +250,10 @@ mod tests {
             visibility: Visibility::Private,
             path: RelPath::parse(path).unwrap(),
             source: Location::start(path),
-            bytes: Vec::new(),
-            executable: false,
+            content: Content::File {
+                bytes: Vec::new(),
+                executable: false,
+            },
         }
     }
 
@@ -196,6 +267,35 @@ mod tests {
         let state = state(&[("b", "z"), ("a", "m/x"), ("a", "a")]).unwrap();
         let paths: Vec<&str> = state.artifacts().iter().map(|a| a.path.as_str()).collect();
         assert_eq!(paths, ["a", "m/x", "z"]);
+    }
+
+    #[test]
+    fn entries_share_a_file_and_nothing_else() {
+        let entry = |name: &str, path: &str| Artifact {
+            content: Content::JsonEntry {
+                array: JsonPointer::new(["a"]),
+                value: name.into(),
+            },
+            ..artifact(name, path)
+        };
+        let state = |artifacts| DesiredState::new("loose", artifacts, BTreeMap::new());
+        let shared = state(vec![entry("b", "s.json"), entry("a", "s.json")]).unwrap();
+        let names = shared
+            .artifacts()
+            .iter()
+            .map(|one| one.resource.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["a", "b"]);
+        let key = |name: &str, key: &str| Artifact {
+            content: Content::JsonKey {
+                pointer: JsonPointer::new(["x", key]),
+                value: name.into(),
+            },
+            ..artifact(name, "s.json")
+        };
+        assert!(state(vec![key("a", "a"), key("b", "b"), entry("c", "s.json")]).is_ok());
+        assert!(state(vec![key("a", "a"), key("b", "a")]).is_err());
+        assert!(state(vec![entry("a", "s.json"), artifact("b", "s.json")]).is_err());
+        assert!(state(vec![entry("a", "s.json"), entry("b", "S.json")]).is_err());
     }
 
     #[test]

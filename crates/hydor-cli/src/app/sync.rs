@@ -3,8 +3,7 @@
 use std::path::Path;
 
 use hydor_core::diagnostic::{Checked, Diagnostic, Diagnostics, Findings};
-use hydor_core::id::RelPath;
-use hydor_core::reconcile::{Force, PLAN_CHANGED, Plan};
+use hydor_core::reconcile::{Destination, Force, PLAN_CHANGED, Plan};
 use hydor_core::trust::TrustRequest;
 use hydor_fs::apply::{Job, Stop, apply};
 use hydor_fs::store::ProjectLock;
@@ -179,7 +178,7 @@ fn read_force(values: &[Option<String>]) -> Result<Force, Diagnostics> {
         } else {
             text.clone()
         };
-        let path = RelPath::parse(&portable).map_err(|_| unknown_destination(text));
+        let path = Destination::parse(&portable).map_err(|_| unknown_destination(text));
         force.destinations.extend(findings.keep(path));
     }
     findings
@@ -190,15 +189,18 @@ fn read_force(values: &[Option<String>]) -> Result<Force, Diagnostics> {
 /// A destination that the plan does not know is almost always a typo.
 fn check_force(force: &Force, project: &Project) -> Result<(), Diagnostics> {
     let mut findings = Findings::default();
-    for path in &force.destinations {
+    for destination in &force.destinations {
         let is_known = project.plan.targets.iter().any(|plan| {
             let records = project.state.targets.get(plan.target.as_str());
-            plan.records.contains_key(path)
-                || plan.blockers.iter().any(|blocker| blocker.path == *path)
-                || records.is_some_and(|state| state.files.contains_key(path))
+            plan.is_managed(destination)
+                || plan
+                    .blockers
+                    .iter()
+                    .any(|blocker| blocker.destination == *destination)
+                || records.is_some_and(|state| state.has(destination))
         });
         if !is_known {
-            findings.push(unknown_destination(path.as_str()));
+            findings.push(unknown_destination(&destination.to_string()));
         }
     }
     findings.into_result(Some(())).map(|checked| checked.value)

@@ -228,7 +228,7 @@ fn read_source(entry: &Entry, findings: &mut Findings) -> Option<Source> {
     let fields = Fields::new(entries, location, &["path"], &FORMAT, findings);
     let path = fields.required("path", findings)?;
     match path.text(&FORMAT) {
-        Ok(text) if text.starts_with("\\\\") || text.starts_with("//") => {
+        Ok(text) if text.replace('\\', "/").starts_with("//") => {
             findings.push(
                 Diagnostic::error(
                     INVALID_VALUE,
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn reports_every_invalid_source() {
         let text = "schema_version = 1\n[project]\ntargets = [\"claude\"]\n[sources]\n\
-                    Bad_Name = { path = \"a\" }\nempty = { path = \"\" }\nnone = {}\nnumber = 3\nunc = { path = '\\\\host\\share' }\nnet = { path = \"//host/share\" }\n";
+                    Bad_Name = { path = \"a\" }\nempty = { path = \"\" }\nnone = {}\nnumber = 3\nunc = { path = '\\\\host\\share' }\nnet = { path = \"//host/share\" }\nmix = { path = '/\\host\\share' }\nxim = { path = '\\/host/share' }\n";
         assert_eq!(
             errors(text),
             [
@@ -387,7 +387,9 @@ mod tests {
                 ("manifest.missing_field", 7, 1),
                 ("manifest.invalid_value", 8, 10),
                 ("manifest.invalid_value", 9, 16),
-                ("manifest.invalid_value", 10, 16)
+                ("manifest.invalid_value", 10, 16),
+                ("manifest.invalid_value", 11, 16),
+                ("manifest.invalid_value", 12, 16)
             ]
         );
     }

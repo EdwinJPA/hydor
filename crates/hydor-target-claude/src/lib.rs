@@ -7,6 +7,9 @@ mod extensions;
 mod file;
 mod foreign;
 mod frontmatter;
+mod hook;
+mod mcp;
+mod placeholders;
 mod rule;
 mod skill;
 
@@ -15,9 +18,12 @@ use std::collections::BTreeMap;
 use hydor_core::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings, Location};
 use hydor_core::id::{Name, RelPath, ResourceId, ResourceKind, TargetId};
 use hydor_core::ir::{Ir, Meta, Skill};
+use hydor_core::json::JsonPlace;
 use hydor_core::manifest::TargetOptions;
 use hydor_core::pack::is_reserved;
-use hydor_core::target::{DesiredState, Grant, Target};
+use hydor_core::target::{DesiredState, Grant, GrantKind, Target};
+
+use hook::HooksFile;
 
 /// `[targets.claude]` has an option that does not exist.
 pub const UNKNOWN_OPTION: Code = Code::new("target.claude.unknown_option");
@@ -40,6 +46,14 @@ pub const SKILL_NOT_PRELOADABLE: Code = Code::new("target.claude.skill_not_prelo
 /// A command uses a file of another resource.
 pub const FOREIGN_EXECUTABLE_PATH: Code = Code::new("target.claude.foreign_executable_path");
 
+/// Claude Code ignores the matcher of an event.
+pub const MATCHER_IGNORED: Code = Code::new("target.claude.matcher_ignored");
+/// A placeholder is between single quotes, where no shell expands it.
+pub const PLACEHOLDER_NOT_EXPANDED: Code = Code::new("target.claude.placeholder_not_expanded");
+
+/// A server has a text that Claude Code would take for a variable.
+pub const LITERAL_PLACEHOLDER: Code = Code::new("target.claude.literal_placeholder_in_mcp");
+
 /// Every code of this crate.
 pub const CODES: &[Code] = &[
     UNKNOWN_OPTION,
@@ -51,6 +65,9 @@ pub const CODES: &[Code] = &[
     NAME_COLLISION,
     SKILL_NOT_PRELOADABLE,
     FOREIGN_EXECUTABLE_PATH,
+    MATCHER_IGNORED,
+    PLACEHOLDER_NOT_EXPANDED,
+    LITERAL_PLACEHOLDER,
 ];
 
 /// Generates the configuration of Claude Code in `.claude/`.
@@ -73,7 +90,28 @@ impl Target for ClaudeTarget {
                 let name = file.strip_suffix(".md");
                 name.is_some_and(|name| Name::parse(name).is_ok())
             }
+            [".claude", "hydor", pack, hook, _, ..] => {
+                let inside = path.as_str().strip_prefix(".claude/");
+                let are_names = [pack, hook].iter().all(|name| Name::parse(name).is_ok());
+                are_names && inside.is_some_and(|inside| !is_reserved(inside))
+            }
             _ => false,
+        }
+    }
+
+    fn may_edit(&self, file: &RelPath, place: JsonPlace<'_>) -> bool {
+        let [parent, name] = place.pointer().keys() else {
+            return false;
+        };
+        match place {
+            JsonPlace::Array(_) => {
+                let is_settings = HooksFile::PATHS.contains(&file.as_str());
+                is_settings && parent == "hooks" && hook::is_event(name)
+            }
+            JsonPlace::Key(_) => {
+                let is_server = parent == mcp::SERVERS && Name::parse(name).is_ok();
+                file.as_str() == mcp::FILE && is_server
+            }
         }
     }
 
@@ -89,6 +127,20 @@ impl Target for ClaudeTarget {
         let mut rendered = Vec::new();
         for skill in &ir.skills {
             rendered.push((&skill.meta, skill::render(skill, &mut findings)));
+        }
+        let is_project = options
+            .get("hooks_file")
+            .is_some_and(|option| option.value == "project");
+        let file = if is_project {
+            HooksFile::Project
+        } else {
+            HooksFile::Local
+        };
+        for hook in &ir.hooks {
+            rendered.push((&hook.meta, hook::render(hook, file, &mut findings)));
+        }
+        for server in &ir.mcp_servers {
+            rendered.push((&server.meta, mcp::render(server, &mut findings)));
         }
         let mut single = |meta, (file, granted)| rendered.push((meta, (vec![file], granted)));
         for rule in &ir.rules {
@@ -119,9 +171,23 @@ impl Target for ClaudeTarget {
 
 /// Checks that no command uses files of another resource.
 fn check_paths(meta: &Meta, grants: &[Grant], findings: &mut Findings) {
-    let folder = RelPath::fixed(".claude/skills").join(&meta.id.name.to_path());
-    let own = (meta.id.kind == ResourceKind::Skill).then_some(folder.as_str());
-    for grant in grants {
+    let own = match meta.id.kind {
+        ResourceKind::Skill => Some(RelPath::fixed(".claude/skills").join(&meta.id.name.to_path())),
+        ResourceKind::Hook => Some(hook::folder(&meta.id)),
+        ResourceKind::Rule
+        | ResourceKind::Agent
+        | ResourceKind::Command
+        | ResourceKind::McpServer => None,
+    };
+    let own = own.as_ref().map(RelPath::as_str);
+    let is_tool = |detail: &str| {
+        let name = detail.split('(').next().unwrap_or_default();
+        let is_part =
+            |character: char| character.is_ascii_alphanumeric() || "_-*".contains(character);
+        name.chars().all(is_part)
+    };
+    let runs = |grant: &&Grant| grant.kind == GrantKind::RunsCommand || is_tool(&grant.detail);
+    for grant in grants.iter().filter(runs) {
         if let Some(path) = foreign::path(&grant.detail, own) {
             findings.push(
                 Diagnostic::error(
@@ -227,7 +293,7 @@ mod testing {
     use hydor_core::ir::Ir;
     use hydor_core::pack::{PackTree, ParsedPack, parse_pack};
     use hydor_core::select::assemble;
-    use hydor_core::target::{Artifact, Grant};
+    use hydor_core::target::{Artifact, Content, Grant};
 
     pub(crate) fn pack(files: &[(&str, &str)]) -> ParsedPack {
         let manifest = (
@@ -247,10 +313,15 @@ mod testing {
     /// Path and text of a resource that grants nothing.
     pub(crate) fn only((file, grants): (Artifact, Vec<Grant>)) -> (String, String) {
         assert_eq!(grants, []);
-        (
-            file.path.to_string(),
-            String::from_utf8(file.bytes).unwrap(),
-        )
+        (file.path.to_string(), text(&file))
+    }
+
+    /// Text of a whole file.
+    pub(crate) fn text(file: &Artifact) -> String {
+        match &file.content {
+            Content::File { bytes, .. } => String::from_utf8(bytes.clone()).unwrap(),
+            Content::JsonKey { .. } | Content::JsonEntry { .. } => panic!("{file:?}"),
+        }
     }
 
     pub(crate) fn codes(findings: Findings) -> Vec<Code> {
@@ -384,6 +455,17 @@ mod tests {
         let skill = "---\ndescription: x\ninvocation:\n  model: false\n---\nhola\n";
         let files = [("agents/a.md", agent), ("skills/review/SKILL.md", skill)];
         assert_eq!(notes(&files), [SKILL_NOT_PRELOADABLE]);
+    }
+
+    #[test]
+    fn a_prompt_can_name_files_of_others() {
+        let agent = "---\ndescription: x\nextensions:\n  claude:\n    initialPrompt: Lee .claude/rules/a.md\n---\nhola\n";
+        assert_eq!(notes(&[("agents/a.md", agent)]), []);
+        let skill = "---\ndescription: x\nextensions:\n  claude:\n    allowed-tools: Bash(.claude/skills/b/x)\n---\nhola\n";
+        assert_eq!(
+            notes(&[("skills/a/SKILL.md", skill)]),
+            [FOREIGN_EXECUTABLE_PATH]
+        );
     }
 
     #[test]

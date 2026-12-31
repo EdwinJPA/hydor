@@ -29,7 +29,6 @@ pub(crate) const SKILL: Rules = Rules {
     ],
     unsupported: &[],
     harmless: &[
-        "agent",
         "argument-hint",
         "arguments",
         "background",
@@ -44,14 +43,29 @@ pub(crate) const SKILL: Rules = Rules {
         "shell",
         "when_to_use",
     ],
-    sensitive: &["allowed-tools", "hooks"],
+    sensitive: &["agent", "allowed-tools", "hooks"],
 };
 
 /// Rules of a command.
 pub(crate) const COMMAND: Rules = Rules {
     typed: &["description", "argument-hint"],
     unsupported: &["name", "paths"],
-    ..SKILL
+    harmless: &[
+        "arguments",
+        "background",
+        "compatibility",
+        "context",
+        "disable-model-invocation",
+        "disallowed-tools",
+        "effort",
+        "license",
+        "metadata",
+        "model",
+        "shell",
+        "user-invocable",
+        "when_to_use",
+    ],
+    sensitive: SKILL.sensitive,
 };
 
 /// Rules of an agent.
@@ -64,7 +78,6 @@ pub(crate) const AGENT: Rules = Rules {
         "color",
         "disallowedTools",
         "effort",
-        "isolation",
         "maxTurns",
         "tools",
     ],
@@ -72,10 +85,36 @@ pub(crate) const AGENT: Rules = Rules {
         "experimental",
         "hooks",
         "initialPrompt",
+        "isolation",
         "memory",
         "omitClaudeMd",
         "permissionMode",
     ],
+};
+
+/// Rules of a hook. All of them run something, so these fields only say how.
+pub(crate) const HOOK: Rules = Rules {
+    typed: &[
+        "type", "command", "args", "timeout", "shell", "matcher", "hooks",
+    ],
+    unsupported: &["once"],
+    harmless: &[
+        "async",
+        "asyncRewake",
+        "event",
+        "if",
+        "onFailure",
+        "statusMessage",
+    ],
+    sensitive: &[],
+};
+
+/// Rules of a server.
+pub(crate) const MCP: Rules = Rules {
+    typed: &["type", "command", "args", "env", "url", "headers"],
+    unsupported: &[],
+    harmless: &["alwaysLoad", "oauth", "timeout"],
+    sensitive: &["headersHelper"],
 };
 
 /// Rules of a rule: Claude Code only reads its paths.
@@ -86,8 +125,12 @@ pub(crate) const RULE: Rules = Rules {
     sensitive: &[],
 };
 
-/// Modes that never ask for less than the usual.
-const HARMLESS_MODES: &[&str] = &["default", "manual", "plan", "dontAsk"];
+/// Values of sensitive fields that neither run anything nor widen permissions.
+const HARMLESS_VALUES: &[(&str, &[&str])] = &[
+    ("agent", &["Explore", "Plan"]),
+    ("isolation", &["worktree"]),
+    ("permissionMode", &["default", "manual", "plan", "dontAsk"]),
+];
 
 /// Fields of `extensions.claude`, sorted by name, and what they grant.
 pub(crate) fn read(
@@ -116,19 +159,30 @@ pub(crate) fn read(
             findings.push(place(error));
             continue;
         }
-        let granted = if has(rules.sensitive) {
-            sensitive_field(key, &located.value)
-        } else if has(rules.harmless) {
-            Vec::new()
-        } else {
-            findings.push(place(unknown_field(key)));
-            vec![(GrantKind::UnknownField, whole(key, &located.value))]
-        };
-        grants.extend(granted.into_iter().map(|(kind, detail)| Grant {
+        let grant = |kind, detail, context| Grant {
             kind,
             detail,
+            context,
             location: located.location.clone(),
-        }));
+        };
+        if key == "hooks" && has(rules.sensitive) {
+            let commands = hook_commands(&located.value).into_iter();
+            grants.extend(
+                commands.map(|(command, context)| grant(GrantKind::RunsCommand, command, context)),
+            );
+        } else if has(rules.sensitive) {
+            let details = sensitive_field(key, &located.value).into_iter();
+            let kind = if key == "headersHelper" {
+                GrantKind::RunsCommand
+            } else {
+                GrantKind::WidensPermissions
+            };
+            grants.extend(details.map(|detail| grant(kind, detail, None)));
+        } else if !has(rules.harmless) {
+            findings.push(place(unknown_field(key)));
+            let detail = whole(key, &located.value);
+            grants.push(grant(GrantKind::UnknownField, detail, None));
+        }
         fields.push((key.clone(), located.value.clone()));
     }
     (fields, grants)
@@ -147,24 +201,19 @@ fn whole(key: &str, value: &Value) -> String {
     }
 }
 
-fn sensitive_field(key: &str, value: &Value) -> Vec<(GrantKind, String)> {
-    let widens = |detail| (GrantKind::WidensPermissions, detail);
+/// What a sensitive field widens.
+fn sensitive_field(key: &str, value: &Value) -> Vec<String> {
+    let harmless = HARMLESS_VALUES.iter().find(|(field, _)| *field == key);
+    let harmless = harmless.map_or(&[][..], |(_, values)| values);
+    if value
+        .as_str()
+        .is_some_and(|value| harmless.contains(&value))
+    {
+        return Vec::new();
+    }
     match key {
-        "hooks" => {
-            let commands = hook_commands(value).into_iter();
-            commands
-                .map(|detail| (GrantKind::RunsCommand, detail))
-                .collect()
-        }
-        "allowed-tools" => tools_that_widen(value).into_iter().map(widens).collect(),
-        "permissionMode"
-            if value
-                .as_str()
-                .is_some_and(|mode| HARMLESS_MODES.contains(&mode)) =>
-        {
-            Vec::new()
-        }
-        _ => vec![widens(whole(key, value))],
+        "allowed-tools" => tools_that_widen(value),
+        _ => vec![whole(key, value)],
     }
 }
 
@@ -209,27 +258,50 @@ fn unknown_field(key: &str) -> Diagnostic {
     )
 }
 
-/// Commands of a `hooks` field. What Hydor does not understand is shown whole.
-fn hook_commands(value: &Value) -> Vec<String> {
+/// Commands of a `hooks` field and when each one runs. What Hydor does not understand is shown whole.
+fn hook_commands(value: &Value) -> Vec<(String, Option<String>)> {
     let mut commands = Vec::new();
     for (event, groups) in value.as_object().into_iter().flatten() {
         let Value::Array(groups) = groups else {
-            commands.push(format!("{event}: {groups}"));
+            commands.push((format!("{event}: {groups}"), None));
             continue;
         };
         for group in groups {
             match group.get("hooks") {
                 Some(Value::Array(handlers)) if only_has(group, &["matcher", "hooks"]) => {
-                    commands.extend(handlers.iter().map(hook_command));
+                    let matcher = group.get("matcher").map(|matcher| match matcher {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    });
+                    let when = moment(event, matcher.as_deref(), None);
+                    let handlers = handlers.iter();
+                    commands.extend(handlers.map(|one| (hook_command(one), Some(when.clone()))));
                 }
-                _ => commands.push(format!("{event}: {group}")),
+                _ => commands.push((format!("{event}: {group}"), None)),
             }
         }
     }
     if commands.is_empty() {
-        commands.push(whole("hooks", value));
+        commands.push((whole("hooks", value), None));
     }
     commands
+}
+
+/// When a hook runs, for people.
+pub(crate) fn moment(event: &str, matcher: Option<&str>, shell: Option<&str>) -> String {
+    let matcher = matcher.map_or_else(String::new, |matcher| format!(" ({matcher})"));
+    let shell = shell.map_or_else(String::new, |shell| format!(", {shell}"));
+    format!("{event}{matcher}{shell}")
+}
+
+/// Word of a command, between quotes if it would look like none or several.
+pub(crate) fn shown_word(word: &str) -> String {
+    let is_plain = |character: char| !(character.is_whitespace() || "\"'".contains(character));
+    if !word.is_empty() && word.chars().all(is_plain) {
+        word.to_owned()
+    } else {
+        Value::from(word).to_string()
+    }
 }
 
 fn hook_command(handler: &Value) -> String {
@@ -271,9 +343,16 @@ fn only_reads(tool: &str) -> bool {
             let inside = rest
                 .strip_prefix('(')
                 .and_then(|rest| rest.strip_suffix(')'));
-            rest.is_empty() || inside.is_some_and(|inside| !inside.contains(['(', ')']))
+            rest.is_empty() || inside.is_some_and(stays_in_project)
         })
     })
+}
+
+/// Whether a pattern of paths is relative and never goes up.
+fn stays_in_project(pattern: &str) -> bool {
+    let mut parts = pattern.split(['/', ',', '{', '}']);
+    let goes_up = parts.any(|part| part == "..");
+    !goes_up && !pattern.starts_with('/') && !pattern.contains(['(', ')', '~', '$', ':', '\\'])
 }
 
 /// Splits by commas and spaces outside parentheses.
@@ -434,6 +513,44 @@ mod tests {
     }
 
     #[test]
+    fn using_another_agent_needs_trust() {
+        for agent in ["Explore", "Plan"] {
+            assert_eq!(run(&[("agent", json!(agent))]).1, []);
+        }
+        for agent in [json!("deploy"), json!("general-purpose"), json!(["Plan"])] {
+            let grants = run(&[("agent", agent.clone())]).1;
+            assert_eq!(grants[0].0, GrantKind::WidensPermissions, "{agent}");
+        }
+    }
+
+    #[test]
+    fn reading_out_of_the_project_needs_trust() {
+        for tool in [
+            "Read(~/.x/**)",
+            "Read(//**)",
+            "Grep(/etc/x)",
+            "Glob(../x)",
+            "Read(a/../../b)",
+            "Read(C:/x)",
+            "Read($HOME/x)",
+            "Read(a\\\\b)",
+        ] {
+            let grants = run(&[("allowed-tools", json!([tool]))]).1;
+            assert_eq!(grants, [(GrantKind::WidensPermissions, tool.to_owned())]);
+        }
+        for tool in ["Read(./src/**)", "Glob(*.{ts,tsx})", "Read(a..b/x)"] {
+            assert_eq!(run(&[("allowed-tools", json!([tool]))]).1, [], "{tool}");
+        }
+    }
+
+    #[test]
+    fn only_worktrees_isolate_without_asking() {
+        let nothing = Vec::<String>::new();
+        assert_eq!(sensitive_field("isolation", &json!("worktree")), nothing);
+        assert_eq!(sensitive_field("isolation", &json!("remote")).len(), 1);
+    }
+
+    #[test]
     fn hooks_grant_one_entry_per_command() {
         let handler = |command: &str| json!({"type": "command", "command": command, "timeout": 5});
         let hooks = json!({
@@ -441,14 +558,14 @@ mod tests {
             "Stop": [{"hooks": [handler("tres\ncuatro")]}],
         });
         let details = |value: &Value| -> Vec<String> {
-            let found = sensitive_field("hooks", value).into_iter();
-            found
-                .map(|(kind, detail)| {
-                    assert_eq!(kind, GrantKind::RunsCommand);
-                    detail
-                })
-                .collect()
+            let found = hook_commands(value).into_iter();
+            found.map(|(command, _)| command).collect()
         };
+        let moments = hook_commands(&hooks)
+            .into_iter()
+            .map(|(_, when)| when.unwrap());
+        let moments: Vec<String> = moments.collect();
+        assert_eq!(moments, ["PreToolUse (Bash)", "PreToolUse (Bash)", "Stop"]);
         assert_eq!(details(&hooks), ["uno", "dos", "tres\ncuatro"]);
         for (strange, shown) in [
             (json!({}), "hooks: {}"),
@@ -475,7 +592,7 @@ mod tests {
     #[test]
     fn every_sensitive_field_grants() {
         for rules in [&SKILL, &COMMAND, &AGENT] {
-            for field in rules.sensitive {
+            for field in rules.sensitive.iter().filter(|field| **field != "hooks") {
                 for value in [
                     json!("x"),
                     json!(true),

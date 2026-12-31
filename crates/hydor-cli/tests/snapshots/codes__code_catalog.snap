@@ -9,6 +9,8 @@ cli.usage
 fs.blocked_path
 fs.conflict
 fs.drift
+fs.entry_missing
+fs.invalid_json
 fs.io
 fs.kept_adopted
 fs.kept_blocked
@@ -62,7 +64,10 @@ state.unsupported_version
 target.claude.foreign_executable_path
 target.claude.invalid_key
 target.claude.invalid_option
+target.claude.literal_placeholder_in_mcp
+target.claude.matcher_ignored
 target.claude.name_collision
+target.claude.placeholder_not_expanded
 target.claude.skill_not_preloadable
 target.claude.typed_field_in_extensions
 target.claude.unknown_extension_field

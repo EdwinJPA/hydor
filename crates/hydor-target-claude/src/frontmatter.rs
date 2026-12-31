@@ -1,12 +1,15 @@
 //! Frontmatter that every YAML reader understands in the same way.
 
+use hydor_core::id::is_invisible;
 use serde_json::Value;
 
 /// Writes a Markdown file. Each field takes one line, with its value as JSON. A body that starts
 /// like a frontmatter goes after an empty one, so that Claude Code does not read it as fields.
 pub(crate) fn markdown(fields: &[(&str, Value)], body: &str) -> Vec<u8> {
     let mut text = String::new();
-    if !fields.is_empty() || body.trim_start().starts_with("---") {
+    let is_ignored = |character: char| character.is_whitespace() || is_invisible(character);
+    let opens_one = body.trim_start_matches(is_ignored).starts_with("---");
+    if !fields.is_empty() || opens_one {
         text.push_str("---\n");
         for (key, value) in fields {
             text.push_str(key);
@@ -52,6 +55,16 @@ mod tests {
             String::from_utf8(markdown(&fields, "cuerpo\n")).unwrap(),
             "---\nname: \"a\"\nhooks: {\"b\":[1,true]}\n---\ncuerpo\n"
         );
+    }
+
+    #[test]
+    fn a_body_never_opens_a_frontmatter() {
+        for start in ["", "\n", " \n\t", "\u{feff}", "\u{200b}\u{feff}\n"] {
+            let body = format!("{start}---\na: b\n---\n");
+            let written = String::from_utf8(markdown(&[], &body)).unwrap();
+            assert_eq!(written, format!("---\n---\n{body}"), "{start:?}");
+        }
+        assert_eq!(markdown(&[], "- a\n---\n"), b"- a\n---\n");
     }
 
     #[test]

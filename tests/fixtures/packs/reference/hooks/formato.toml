@@ -1,0 +1,8 @@
+description = "Formatea Rust después de editar"
+event       = "post_tool_use"
+matcher     = "Edit|Write"
+timeout     = 60
+
+[run]
+shell   = "bash"
+command = "cargo fmt --all"

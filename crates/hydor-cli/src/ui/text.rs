@@ -1,5 +1,6 @@
 //! Results as text.
 
+use hydor_core::json::JsonEdit;
 use hydor_core::reconcile::{FileOp, Plan, TargetPlan};
 use hydor_core::trust::TrustRequest;
 
@@ -81,7 +82,7 @@ pub(crate) fn clean(plan: &Plan, color: bool) -> String {
     for target in &plan.targets {
         lines.extend(self::lines(target));
         lines.extend(target.kept.iter().map(|kept| Line {
-            path: kept.path.to_string(),
+            path: kept.destination.to_string(),
             sign: "=",
             color: Color::Blue,
             note: format!("{}  (se conserva)", kept.resource),
@@ -150,9 +151,14 @@ fn lines(target: &TargetPlan) -> Vec<Line> {
                 FileOp::Write { before: None, .. } => ("+", Color::Green),
                 FileOp::Write { .. } => ("~", Color::Yellow),
                 FileOp::Delete { .. } => ("-", Color::Red),
+                FileOp::EditJson { edit, .. } => match edit {
+                    JsonEdit::Insert(_) | JsonEdit::Set { old: None, .. } => ("+", Color::Green),
+                    JsonEdit::Replace { .. } | JsonEdit::Set { .. } => ("~", Color::Yellow),
+                    JsonEdit::Remove { .. } | JsonEdit::Unset { .. } => ("-", Color::Red),
+                },
             };
             Line {
-                path: operation.path().to_string(),
+                path: operation.destination().to_string(),
                 sign,
                 color,
                 note: resource.clone(),
@@ -168,7 +174,7 @@ fn lines(target: &TargetPlan) -> Vec<Line> {
         }));
     }
     lines.extend(target.blockers.iter().map(|blocker| Line {
-        path: blocker.path.to_string(),
+        path: blocker.destination.to_string(),
         sign: "!",
         color: Color::Red,
         note: blocker.resource.to_string(),

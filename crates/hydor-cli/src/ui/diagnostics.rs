@@ -12,6 +12,7 @@ pub(crate) fn render<T>(outcome: &Outcome<T>, color: bool) -> String {
         .map(|found| {
             let file = found.location.as_ref().map(|location| &location.file);
             let source = file.and_then(|file| outcome.sources.get(file));
+            let source = source.filter(|_| !found.hides_source);
             block(found, source.map(String::as_str), color)
         })
         .collect();
@@ -60,7 +61,10 @@ fn block(found: &Diagnostic, source: Option<&str>, color: bool) -> String {
                 safe(&line),
             ));
         } else {
-            text.push_str(&format!("{margin} ┌─ {file}\n"));
+            let is_start = (location.line, location.column) == (1, 1);
+            let place = format!(":{}:{}", location.line, location.column);
+            let place = if is_start { "" } else { &place };
+            text.push_str(&format!("{margin} ┌─ {file}{place}\n"));
         }
     }
     if let Some(help) = &found.help {

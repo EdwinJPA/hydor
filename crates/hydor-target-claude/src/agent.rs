@@ -22,6 +22,11 @@ pub(crate) fn render(agent: &Agent, findings: &mut Findings) -> (Artifact, Vec<G
         let skills = agent.skills.iter().map(|skill| skill.name.as_str());
         fields.push(("skills", skills.collect()));
     }
+    if !agent.mcp_servers.is_empty() {
+        let servers = agent.mcp_servers.iter();
+        let servers = servers.map(|server| server.name.as_str());
+        fields.push(("mcpServers", servers.collect()));
+    }
     fields.extend(extensions::borrowed(&extensions));
     let artifact = file::single(meta, ".claude/agents", &fields, &agent.prompt);
     (artifact, grants)
@@ -64,6 +69,17 @@ mod tests {
             text,
             "---\nname: \"reviewer\"\ndescription: \"Revisa\"\n---\nEres\n"
         );
+    }
+
+    #[test]
+    fn renders_agent_with_servers() {
+        let text = "---\ndescription: Revisa\nmcp_servers: [db]\n---\nEres\n";
+        let server = ("mcp/db.toml", "[stdio]\ncommand = \"a\"\n");
+        let agent = model(&[("agents/reviewer.md", text), server])
+            .agents
+            .remove(0);
+        let (_, text) = only(render(&agent, &mut Findings::default()));
+        assert!(text.contains("\nmcpServers: [\"db\"]\n"), "{text}");
     }
 
     #[test]

@@ -1,0 +1,6 @@
+description = "Base de datos de solo lectura"
+
+[stdio]
+command = "mi-servidor-mcp"
+args    = ["--readonly", "${project_dir}/datos"]
+env     = { DATABASE_URL = "${env:DATABASE_URL}" }

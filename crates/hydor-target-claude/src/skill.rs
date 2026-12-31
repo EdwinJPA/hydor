@@ -3,7 +3,7 @@
 use hydor_core::diagnostic::{Findings, Location};
 use hydor_core::id::RelPath;
 use hydor_core::ir::Skill;
-use hydor_core::target::{Artifact, Grant, Visibility};
+use hydor_core::target::{Artifact, Content, Grant, Visibility};
 use serde_json::Value;
 
 use crate::{embedded, extensions, frontmatter};
@@ -31,8 +31,10 @@ pub(crate) fn render(skill: &Skill, findings: &mut Findings) -> (Vec<Artifact>, 
         visibility: Visibility::Private,
         path: folder.join(path),
         source: Location::start(file),
-        bytes,
-        executable: false,
+        content: Content::File {
+            bytes,
+            executable: false,
+        },
     };
     let main = RelPath::fixed("SKILL.md");
     let text = frontmatter::markdown(&fields, &skill.body);
@@ -74,12 +76,7 @@ mod tests {
         assert!(findings.into_result(Some(())).is_ok());
         let files = files
             .into_iter()
-            .map(|file| {
-                (
-                    file.path.to_string(),
-                    String::from_utf8(file.bytes).unwrap(),
-                )
-            })
+            .map(|file| (file.path.to_string(), crate::testing::text(&file)))
             .collect();
         (files, grants)
     }

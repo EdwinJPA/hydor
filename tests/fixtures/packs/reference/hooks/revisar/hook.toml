@@ -1,0 +1,5 @@
+event = "pre_tool_use"
+
+[run]
+program = "bash"
+args    = ["${pack_root}/check.sh", "--strict"]

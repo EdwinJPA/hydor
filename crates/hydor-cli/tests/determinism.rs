@@ -10,7 +10,7 @@ use hydor_core::id::FieldHasher;
 use support::{Sandbox, repository};
 
 /// Changes on purpose whenever the generated output changes.
-const EXPECTED: &str = "sha256:68da24f1ce5712c28d233c8cb717b387489293749932b6367aaf16aaba9057f5";
+const EXPECTED: &str = "sha256:d5b2f8e94c1e5e3116dd234074591c9ebee09baee76d42578a7f2951a9c493a6";
 
 fn copy(from: &Path, to: &Path, edit: &dyn Fn(Vec<u8>) -> Vec<u8>) {
     fs::create_dir_all(to).unwrap();
@@ -29,7 +29,7 @@ fn generated(edit: &dyn Fn(Vec<u8>) -> Vec<u8>) -> String {
     let sandbox = Sandbox::new();
     let reference = repository().join("tests/fixtures/packs/reference");
     copy(&reference, &sandbox.path("pack"), edit);
-    let run = sandbox.run(&["sync"]);
+    let run = sandbox.run(&["sync", "--yes"]);
     assert_eq!((run.code, run.stderr.as_str()), (0, ""));
     let mut hasher = FieldHasher::new("tree");
     for (path, (bytes, _)) in sandbox.tree() {

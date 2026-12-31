@@ -1,6 +1,6 @@
 //! Commands that Claude Code runs when it loads a skill or a command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hydor_core::diagnostic::Location;
 use hydor_core::target::{Grant, GrantKind};
@@ -13,6 +13,7 @@ pub(crate) fn grants(body: &str, start: &Location) -> Vec<Grant> {
     let grants = commands.map(|found| Grant {
         kind: GrantKind::RunsCommand,
         detail: found.command,
+        context: None,
         location: Location {
             line: start.line.saturating_add(found.line),
             ..start.clone()
@@ -28,33 +29,83 @@ struct Embedded {
     command: String,
 }
 
-/// Finds every command that Claude Code would run. When in doubt it finds one more, never one less.
+/// Finds every command that Claude Code would run. When in doubt it finds one more, never one less:
+/// an argument could be empty or a space, and what is inside a command could be another one.
 fn commands(body: &str) -> Vec<Embedded> {
+    let arguments = arguments(body);
+    let starts: BTreeMap<usize, usize> = arguments
+        .iter()
+        .map(|(start, end)| (*end, *start))
+        .collect();
+    let ends: BTreeMap<usize, usize> = arguments.into_iter().collect();
     let mut found = Vec::new();
     let mut position = 0;
     let mut line = 0;
     while let Some(offset) = body[position..].find('!') {
         let mark = position + offset;
         line += count_lines(&body[position..mark]);
-        let before = &body[..mark];
-        let after = &body[mark + 1..];
-        let block = before
-            .ends_with("```")
-            .then(|| after.split("```").next().unwrap_or(after));
-        let is_word = before
-            .chars()
-            .next_back()
-            .is_some_and(char::is_alphanumeric);
-        let inline = after.strip_prefix('`').filter(|_| !is_word);
-        let command = block.or_else(|| inline.map(until_backtick));
         position = mark + 1;
-        if let Some(command) = command {
-            found.push(Embedded {
-                line,
-                command: command.trim().to_owned(),
-            });
-            line += count_lines(command);
-            position = body.len() - after.len() + after.find(command).unwrap_or(0) + command.len();
+
+        let mut start = mark;
+        let mut before = Vec::new();
+        while before.len() < 3 {
+            if let Some(argument) = starts.get(&start) {
+                start = *argument;
+                continue;
+            }
+            let Some(character) = body[..start].chars().next_back() else {
+                break;
+            };
+            start -= character.len_utf8();
+            before.push(character);
+        }
+        let mut end = position;
+        while let Some(argument) = ends.get(&end) {
+            end = *argument;
+        }
+        let is_block = before == ['`'; 3];
+        let follows_argument = starts.contains_key(&mark);
+        let is_word = before.first().is_some_and(|last| last.is_alphanumeric());
+        let command = if is_block {
+            let after = &body[position..];
+            Some(after.split("```").next().unwrap_or(after))
+        } else {
+            let inline = body[end..].strip_prefix('`');
+            let inline = inline.filter(|_| follows_argument || !is_word);
+            inline.map(until_backtick)
+        };
+        found.extend(command.map(|command| Embedded {
+            line,
+            command: command.trim().to_owned(),
+        }));
+    }
+    found
+}
+
+/// Where each argument that Claude Code replaces starts and ends: `$ARGUMENTS[0]`, `$1`, `$name`
+/// and `${NAME}`.
+fn arguments(body: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    for (start, _) in body.match_indices('$') {
+        let rest = &body[start + 1..];
+        let is_part = |character: char| character.is_alphanumeric() || "_-".contains(character);
+        let braces = rest
+            .strip_prefix('{')
+            .and_then(|rest| rest.find(['}', '\n']));
+        let length = match braces {
+            Some(length) => length + 2,
+            None => {
+                let name = rest
+                    .find(|character| !is_part(character))
+                    .unwrap_or(rest.len());
+                let index = rest[name..].strip_prefix('[');
+                let index = index.and_then(|rest| rest.find([']', '\n']));
+                name + index.map_or(0, |length| length + 2)
+            }
+        };
+        let end = (start + 1 + length).min(body.len());
+        if length > 0 && body.is_char_boundary(end) {
+            found.push((start, end));
         }
     }
     found
@@ -97,6 +148,42 @@ mod tests {
         assert_eq!(found("!`echo hola\ntouch x`"), one(0, "echo hola\ntouch x"));
         assert_eq!(found("\u{feff}!`a`"), one(0, "a"));
         assert_eq!(found("(!`a`)"), one(0, "a"));
+    }
+
+    #[test]
+    fn a_command_cannot_hide_the_next_one() {
+        assert_eq!(granted("(!`uno !`dos`"), ["uno !", "dos"]);
+        assert_eq!(granted("(!`uno\n\n!`dos`"), ["uno\n\n!", "dos"]);
+        assert_eq!(granted("```!\nuno\n!`dos`\n```"), ["uno\n!`dos`", "dos"]);
+    }
+
+    fn granted(body: &str) -> Vec<String> {
+        let grants = grants(body, &Location::start("a")).into_iter();
+        grants.map(|grant| grant.detail).collect()
+    }
+
+    #[test]
+    fn arguments_cannot_hide_commands() {
+        for body in [
+            "$ARGUMENTS!`ls`",
+            "$9!`ls`",
+            "!$ARGUMENTS`ls`",
+            "$tema!`ls`",
+            "a$tema!`ls`",
+            "$ARGUMENTS[0]!`ls`",
+            "!$1$ARGUMENTS`ls`",
+            "``$ARGUMENTS`!\nls\n```",
+        ] {
+            assert_eq!(granted(body), ["ls"], "{body}");
+        }
+        assert_eq!(granted("Vale $5 y `ls` con $HOME"), Vec::<String>::new());
+        assert_eq!(granted("!`ls $ARGUMENTS`"), ["ls $ARGUMENTS"]);
+        assert_eq!(
+            grants("a\nb $1!`ls`", &Location::start("a"))[0]
+                .location
+                .line,
+            2
+        );
     }
 
     #[test]

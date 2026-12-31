@@ -14,13 +14,14 @@ use hydor_core::diagnostic::{Checked, Diagnostics, Location};
 use hydor_core::document::SourceText;
 use hydor_core::id::{Name, RelPath, ResourceId, ResourceKind, TargetId};
 use hydor_core::ir::Ir;
+use hydor_core::json::JsonPlace;
 use hydor_core::manifest::TargetOptions;
-use hydor_core::reconcile::{Current, Force, Mode, Plan, reconcile};
+use hydor_core::reconcile::{Current, Destination, Force, Mode, Plan, reconcile};
 use hydor_core::state::{Recovered, State};
-use hydor_core::target::{Artifact, DesiredState, Target, Visibility};
+use hydor_core::target::{Artifact, Content, DesiredState, Target, Visibility};
 use hydor_core::trust::Approvals;
 use hydor_fs::apply::{Job, Stop, apply_until};
-use hydor_fs::observe::{existing_folders, observe};
+use hydor_fs::observe::{existing_folders, observe, observe_json};
 use hydor_fs::store::{STATE_FILE, read};
 use tempfile::TempDir;
 
@@ -36,6 +37,10 @@ impl Target for Out {
         path.as_str().starts_with("out/")
     }
 
+    fn may_edit(&self, file: &RelPath, _: JsonPlace<'_>) -> bool {
+        file.as_str() == "out/s.json"
+    }
+
     fn render(&self, _: &Ir, _: &TargetOptions) -> Result<Checked<DesiredState>, Diagnostics> {
         unreachable!("tests build the desired state")
     }
@@ -45,21 +50,37 @@ pub fn path(text: &str) -> RelPath {
     RelPath::parse(text).unwrap()
 }
 
-/// Files as `(path, content)`, all of one resource.
+/// Files as `(path, content)`, all of one resource. `out/s.json#/hooks/Stop` is an entry of an
+/// array of a JSON file, and `out/s.json#/keys/a`, a key.
 pub type Files<'a> = &'a [(&'a str, &'a str)];
 
 pub fn desired(files: Files<'_>) -> DesiredState {
-    let artifacts = files.iter().map(|(file, text)| Artifact {
-        resource: ResourceId {
-            pack: Name::parse("p").unwrap(),
-            kind: ResourceKind::Skill,
-            name: Name::parse("a").unwrap(),
-        },
-        visibility: Visibility::Private,
-        path: path(file),
-        source: Location::start(*file),
-        bytes: text.as_bytes().to_vec(),
-        executable: file.ends_with(".sh"),
+    let artifacts = files.iter().map(|(place, text)| {
+        let place = Destination::parse(place).unwrap();
+        Artifact {
+            resource: ResourceId {
+                pack: Name::parse("p").unwrap(),
+                kind: ResourceKind::Skill,
+                name: Name::parse("a").unwrap(),
+            },
+            visibility: Visibility::Private,
+            source: Location::start(place.path.as_str()),
+            content: match place.pointer {
+                Some(pointer) if pointer.keys()[0] == "keys" => Content::JsonKey {
+                    pointer,
+                    value: (*text).into(),
+                },
+                Some(array) => Content::JsonEntry {
+                    array,
+                    value: (*text).into(),
+                },
+                None => Content::File {
+                    bytes: text.as_bytes().to_vec(),
+                    executable: place.path.as_str().ends_with(".sh"),
+                },
+            },
+            path: place.path,
+        }
     });
     DesiredState::new("test", artifacts.collect(), BTreeMap::new()).unwrap()
 }
@@ -108,7 +129,8 @@ impl Project {
 
     pub fn prepare(&self, files: Files<'_>) -> Prepared {
         let state = self.state();
-        let observed = observe(self.root(), state.pending_paths()).unwrap();
+        let mut observed = observe(self.root(), state.pending_paths()).unwrap();
+        observe_json(self.root(), &mut observed, state.pending_places()).unwrap();
         let folders = state.pending.iter().flat_map(|journal| &journal.dirs);
         let folders = existing_folders(self.root(), folders).unwrap();
         let recovered = state.recover(&observed, &folders);
@@ -121,9 +143,19 @@ impl Project {
             .cloned()
             .unwrap_or_default();
         let wanted = desired.artifacts().iter().map(|artifact| &artifact.path);
-        let observed = observe(self.root(), wanted.chain(known.files.keys())).unwrap();
+        let paths = known
+            .files
+            .keys()
+            .chain(known.places().map(|(file, _)| file));
+        let mut observed = observe(self.root(), wanted.chain(paths)).unwrap();
+        let places = desired.artifacts().iter();
+        let places = places.filter_map(|artifact| Some((&artifact.path, artifact.place()?)));
+        let places = places.chain(known.places());
+        observe_json(self.root(), &mut observed, places).unwrap();
         let current = Current {
             records: &known.files,
+            keys: &known.json_keys,
+            entries: &known.json_entries,
             folders: &recovered.state.created.dirs,
             temps: &recovered.temps,
             observed: &observed,
