@@ -48,6 +48,12 @@ Hydor MUST escribir solo dentro de su bloque y conservar todo lo demás del arch
 - **WHEN** se ejecuta `hydor sync` o `hydor clean`
 - **THEN** la línea se conserva fuera del bloque y se avisa con `fs.block_restored`
 
+#### Scenario: State perdido
+
+- **GIVEN** un proyecto sincronizado al que se le borró `.hydor/` y cuyo pack ya no trae una skill
+- **WHEN** se ejecuta `hydor sync` y después `hydor clean --force`
+- **THEN** no queda ninguna línea de Hydor en el archivo de exclusión
+
 #### Scenario: Marcador roto
 
 - **GIVEN** un bloque sin su línea de cierre

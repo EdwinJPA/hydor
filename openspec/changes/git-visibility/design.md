@@ -19,7 +19,7 @@
 ```rust
 // hydor-core::blocks
 pub struct Repository { pub id: String, pub prefix: String }
-pub struct Block { pub file: BlockFile, pub id: String, pub lines: BTreeSet<String>, pub known: BTreeSet<String>, pub registered: Vec<BlockRecord> }
+pub struct Block { pub file: BlockFile, pub id: String, pub lines: BTreeSet<String>, pub registered: Option<BlockRecord> }
 impl Block { pub fn rewrite(&self, text: Option<&str>) -> Result<Rewritten, BrokenBlock>; }
 pub fn patterns(files: impl IntoIterator<Item = (&ResourceId, &RelPath)>, prefix: &str) -> BTreeSet<String>;
 pub struct BlockPlan { pub edits: Vec<BlockEdit>, pub records: Vec<BlockRecord>, pub blockers: Vec<Diagnostic>, pub notes: Vec<Diagnostic> }
@@ -31,13 +31,13 @@ pub fn read_blocks(root: &Path, git: Option<&GitLayout>) -> BlockTexts;
 ```
 
 - La carpeta de una skill o de los assets de un hook se oculta entera, por ejemplo `/.claude/skills/review/`; los archivos sueltos, uno a uno.
-- Las líneas ajenas son las del bloque que no salen de los artefactos deseados ni de los registrados en el state. Si el bloque tiene el hash registrado, no hay ninguna.
-- Los patrones escapan los caracteres especiales de `.gitignore`: `#`, `!`, `*`, `?`, `[`, `\` y el espacio final.
+- El cierre del bloque lleva un resumen de sus líneas: si coincide, no hay ninguna ajena, aunque falte el state. Si no, son las que no están registradas ni se desean.
+- Los patrones escapan `\`, `*`, `?` y `[`. Los demás caracteres especiales de `.gitignore` solo importan al principio de una línea, que siempre es `/`, o al final, que nunca es un espacio.
 - `Plan` gana `blocks`. Cada bloque nombra su archivo con `BlockFile::{Exclude, WorktreeInclude}`: el plan nunca lleva una ruta de fuera del proyecto.
 
 ## Errors
 
-Códigos nuevos: `fs.block_restored`, `fs.broken_block`, `fs.worktree_unsupported`.
+Códigos nuevos: `fs.block_restored`, `fs.broken_block`, `fs.block_left`, `fs.worktree_unsupported`.
 
 ## Data
 
@@ -69,6 +69,7 @@ N/A.
 ## Decisions
 
 - Los bloques forman una parte propia del plan, `blocks`, y no son operaciones de un recurso: ninguno los pide ni se aprueban.
+- El state guarda las líneas de cada bloque, no un hash: al quitar un recurso, su línea ya no sale de ningún artefacto y parecería del usuario.
 - Sin git no se avisa: no hay nada que ocultar, y el aviso saldría en cada orden.
 - `plan` en un worktree nuevo solo muestra que falta su bloque. Con hooks o servidores, también pide sus aprobaciones, que son por carpeta.
 - EXP-1 sigue sin ejecutar, porque gasta uso del plan del usuario. Se implementa el diseño publicado y se deja en un solo módulo lo que cambiaría.

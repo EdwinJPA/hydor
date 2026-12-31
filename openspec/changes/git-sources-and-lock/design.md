@@ -78,6 +78,7 @@ Ninguna nueva. Git 2.31 o posterior.
 | Lock → pack | Un commit legítimo con el hash de otro pack | La caché guarda qué contenido tiene cada versión |
 | Repositorio → máquina | Hooks, filtros o submódulos | Repositorio bare sin plantilla y sin checkout |
 | Repositorio → memoria | Objeto enorme, o un árbol con billones de rutas en pocos bytes | Tamaño comprobado antes de leer; al superar el límite se detiene git, que en Windows sigue escribiendo aunque nadie lea |
+| Muerte → caché | Un repositorio a medias o con un `.lock` huérfano | Se quitan los `.lock`, y lo que no se puede leer se descarga otra vez |
 | Servidor → máquina | git que no termina | 10 minutos como mucho, y un minuto casi sin datos en `https` |
 | git → pantalla | Credenciales en la salida | Se quitan |
 

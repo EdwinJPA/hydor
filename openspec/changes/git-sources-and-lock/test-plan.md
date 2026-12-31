@@ -5,12 +5,12 @@
 | Spec / scenario | Level | Test |
 | --- | --- | --- |
 | source-resolution / Fijar la versión | integration | `hydor-source/tests/resolve.rs`: `moved_tag_keeps_locked_commit`, `branch_stays_locked`; `hydor-cli/tests/git_sources.rs`: `sync_fixes_the_version`, `changed_tag_resolves_only_that_source` |
-| source-resolution / Actualizar a propósito | e2e | `hydor-cli/tests/git_sources.rs`: `update_changes_only_named_entry`, `rejects_unknown_pack` |
+| source-resolution / Actualizar a propósito | e2e | `hydor-cli/tests/git_sources.rs`: `update_changes_only_named_entry`, `update_forgets_sources_that_are_gone`, `a_commit_has_no_updates`, `rejects_unknown_pack` |
 | source-resolution / Contenido verificado | integration | `hydor-source/tests/resolve.rs`: `rebuilds_altered_tree`, `rejects_altered_lock_hash` |
 | source-resolution / Mismos bytes | integration | `hydor-source/tests/git.rs`: `attributes_and_autocrlf_do_not_change_hash` |
 | source-resolution / Fuentes no confiables | integration | `hydor-source/tests/git.rs`: `rejects_symlink_entry`, `rejects_submodule_entry`, `rejects_lfs_pointer`; `hydor-core/src/git.rs`: `rejects_dangerous_urls` |
 | source-resolution / Fuentes no confiables | e2e | `hydor-cli/tests/git_sources.rs`: `the_folder_of_the_user_configures_nothing`; `hydor-source/tests/git.rs`: `stops_reading_a_tree_that_never_ends`, `a_git_that_does_not_finish_is_stopped`, `the_configuration_cannot_choose_an_unencrypted_transport` |
-| source-resolution / Contenido verificado | integration | `hydor-source/tests/resolve.rs`: `a_lock_cannot_mix_two_versions` |
+| source-resolution / Contenido verificado | integration | `hydor-source/tests/resolve.rs`: `a_lock_cannot_mix_two_versions`, `a_damaged_repository_is_downloaded_again` |
 | source-resolution / Fallos comprensibles | integration | `hydor-source/tests/resolve.rs`: `reports_missing_commit`, `reports_what_fails` |
 | source-resolution / Sin conexión | e2e | `hydor-cli/tests/git_sources.rs`: `cached_plan_runs_no_git`, con un `PATH` sin `git` |
 | project-manifest / Fuentes git | unit | `hydor-core/src/manifest.rs`: `rejects_two_references`, `hides_credentials_in_error`; `src/git.rs`: `accepts_encrypted_and_local_addresses`, `rejects_secrets_in_the_address` |

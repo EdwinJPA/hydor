@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | git-visibility / Ocultar lo generado | e2e | `hydor-cli/tests/git_visibility.rs`: `status_is_clean_after_sync`, `a_shared_list_is_not_hidden`, `subfolder_project_is_hidden`, `a_submodule_uses_its_own_repository` |
 | git-visibility / Bloque propio | unit | `hydor-core/src/blocks.rs`: `row_b1_appends` … `row_b6_removes`, `removing_keeps_what_the_user_added` |
-| git-visibility / Bloque propio | e2e | `hydor-cli/tests/git_visibility.rs`: `user_line_inside_block_survives`, `broken_block_stops_sync`, `both_files_go_back_to_what_they_were` |
+| git-visibility / Bloque propio | e2e | `hydor-cli/tests/git_visibility.rs`: `user_line_inside_block_survives`, `lines_of_hydor_never_pass_for_lines_of_the_user`, `a_block_without_state_is_still_of_hydor`, `a_moved_project_is_warned_about_its_old_block`, `broken_block_stops_sync`, `both_files_go_back_to_what_they_were` |
 | git-visibility / Worktrees independientes | e2e | `hydor-cli/tests/git_visibility.rs`: `a_new_worktree_works_as_it_is`, `many_worktrees_share_the_file` |
 | git-visibility / Llevar lo generado | integration | `hydor-cli/tests/git_visibility.rs`: `a_new_worktree_works_as_it_is`, que copia al worktree lo que git ignora y lista `.worktreeinclude`, y comprueba `plan` |
 | git-visibility / Sin git | e2e | `hydor-cli/tests/git_visibility.rs`: `works_without_git` |

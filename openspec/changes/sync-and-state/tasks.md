@@ -28,15 +28,15 @@
 
 ## 5. Determinismo y documentos
 
-- [ ] 5.1 Crear el pack `reference` y `generated_tree_has_expected_hash`; pasa en los tres sistemas
-- [ ] 5.2 Comprobar `docs/specs/lock-and-state.md` y `docs/specs/cli.md` contra el código y corregir la diferencia
+- [x] 5.1 Crear el pack `reference` y `generated_tree_has_expected_hash`; pasa en Windows (los otros dos, en 6.1)
+- [x] 5.2 Comprobar `docs/specs/lock-and-state.md` y `docs/specs/cli.md` contra el código y corregir la diferencia
 
 ## 6. Validation loop
 
-- [ ] 6.1 Every final gate passes
-- [ ] 6.2 Evaluate every scenario, with another agent if the user approved it
-- [ ] 6.3 Review the diff, and its security if needed, with another agent if the user approved it
-- [ ] 6.4 Fix serious findings and repeat, three rounds at most
+- [ ] 6.1 Every final gate passes. En Windows, todas; falta `check.yml` en Linux y macOS
+- [x] 6.2 Evaluate every scenario, with another agent if the user approved it
+- [x] 6.3 Review the diff, and its security if needed, with another agent if the user approved it
+- [x] 6.4 Fix serious findings and repeat, three rounds at most
 - [ ] 6.5 verification.md: evidence per scenario and NFR, then mark every task as done, this one included
 
 ## Closing
