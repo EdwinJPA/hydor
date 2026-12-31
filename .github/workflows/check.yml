@@ -32,6 +32,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
       - run: cargo doc --locked --workspace --no-deps
+      - if: runner.os != 'macOS'
+        run: cargo test --locked --release -p hydor-cli --test perf -- --ignored
 
   dependencies:
     runs-on: ubuntu-24.04
