@@ -189,7 +189,6 @@ fn check_component(component: &str) -> Result<(), RelPathError> {
         character.is_control()
             || is_invisible(character)
             || is_combining(character)
-            || matches!(character, '\u{200c}' | '\u{200d}' | '\u{206a}'..='\u{206f}')
             || matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\')
     };
     if let Some(character) = component.chars().find(|character| is_forbidden(*character)) {
@@ -216,8 +215,24 @@ fn is_combining(character: char) -> bool {
 
 /// Characters that hide or reorder the ones around them.
 pub fn is_invisible(character: char) -> bool {
-    matches!(character, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{2028}' | '\u{2029}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+    matches!(
+        character,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 /// Whether Windows reserves the name of a file or folder.
@@ -475,6 +490,8 @@ mod tests {
             ("e\u{301}", ForbiddenCharacter('\u{301}')),
             ("a\u{200d}", ForbiddenCharacter('\u{200d}')),
             ("a\u{206a}", ForbiddenCharacter('\u{206a}')),
+            ("a\u{3164}", ForbiddenCharacter('\u{3164}')),
+            ("a\u{e0101}", ForbiddenCharacter('\u{e0101}')),
             ("a.", TrailingDotOrSpace),
             ("a /b", TrailingDotOrSpace),
             ("NUL", DeviceName),

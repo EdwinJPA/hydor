@@ -5,6 +5,7 @@
 pub mod diagnostic;
 pub mod document;
 mod entries;
+pub mod git;
 pub mod id;
 pub mod interpolate;
 pub mod ir;
