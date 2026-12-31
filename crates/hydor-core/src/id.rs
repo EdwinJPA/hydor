@@ -2,7 +2,43 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// The text is not a valid identifier, path or hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidText;
+
+impl fmt::Display for InvalidText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("invalid identifier, path or hash")
+    }
+}
+
+impl std::error::Error for InvalidText {}
+
+/// Writes a type as text and validates it when it is read.
+macro_rules! serialized_as_text {
+    ($type:ty) => {
+        impl From<$type> for String {
+            fn from(value: $type) -> Self {
+                value.to_string()
+            }
+        }
+
+        impl TryFrom<String> for $type {
+            type Error = InvalidText;
+
+            fn try_from(text: String) -> Result<Self, InvalidText> {
+                Self::parse(&text).map_err(|_| InvalidText)
+            }
+        }
+    };
+}
+
+serialized_as_text!(RelPath);
+serialized_as_text!(ResourceId);
+serialized_as_text!(ContentHash);
 
 /// Kebab-case ASCII name of 1 to 64 characters.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,6 +66,11 @@ impl Name {
         } else {
             Err(NameError)
         }
+    }
+
+    /// The name as a path of one component.
+    pub fn to_path(&self) -> RelPath {
+        RelPath(self.0.clone())
     }
 
     /// The name as text.
@@ -67,7 +108,8 @@ impl fmt::Display for TargetId {
 }
 
 /// Relative path with `/` that stays inside its folder on every operating system.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct RelPath(String);
 
 /// Why a text is not a valid [`RelPath`].
@@ -94,6 +136,12 @@ impl RelPath {
     pub fn parse(text: &str) -> Result<Self, RelPathError> {
         text.split('/').try_for_each(check_component)?;
         Ok(Self(text.to_owned()))
+    }
+
+    /// Path written in the code, which must be valid.
+    pub fn fixed(text: &'static str) -> Self {
+        debug_assert!(Self::parse(text).is_ok(), "{text}");
+        Self(text.to_owned())
     }
 
     /// The path as text, with `/`.
@@ -134,6 +182,7 @@ fn check_component(component: &str) -> Result<(), RelPathError> {
     }
     let is_forbidden = |character: char| {
         character.is_control()
+            || is_invisible(character)
             || matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\')
     };
     if let Some(character) = component.chars().find(|character| is_forbidden(*character)) {
@@ -148,7 +197,14 @@ fn check_component(component: &str) -> Result<(), RelPathError> {
     Ok(())
 }
 
-fn is_device_name(component: &str) -> bool {
+/// Characters that hide or reorder the ones around them.
+pub fn is_invisible(character: char) -> bool {
+    matches!(character, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Whether Windows reserves the name of a file or folder.
+pub(crate) fn is_device_name(component: &str) -> bool {
     let stem = component.split('.').next().unwrap_or_default();
     let stem = stem.trim_end().to_uppercase();
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
@@ -178,6 +234,15 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
+    /// Every kind.
+    pub const ALL: &[Self] = &[Self::Skill];
+
+    /// Reads a kind as it is written in identifiers.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut kinds = Self::ALL.iter().copied();
+        kinds.find(|kind| kind.as_str() == text)
+    }
+
     /// Kind as it is written in identifiers.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -187,7 +252,8 @@ impl ResourceKind {
 }
 
 /// Identifier of a resource: `<pack>:<kind>/<name>`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ResourceId {
     /// Pack that provides it, as named in `[sources]`.
     pub pack: Name,
@@ -195,6 +261,23 @@ pub struct ResourceId {
     pub kind: ResourceKind,
     /// Name inside its kind.
     pub name: Name,
+}
+
+impl ResourceId {
+    /// Reads an identifier.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the text is not `<pack>:<kind>/<name>`.
+    pub fn parse(text: &str) -> Result<Self, InvalidText> {
+        let (pack, rest) = text.split_once(':').ok_or(InvalidText)?;
+        let (kind, name) = rest.split_once('/').ok_or(InvalidText)?;
+        Ok(Self {
+            pack: Name::parse(pack).map_err(|_| InvalidText)?,
+            kind: ResourceKind::parse(kind).ok_or(InvalidText)?,
+            name: Name::parse(name).map_err(|_| InvalidText)?,
+        })
+    }
 }
 
 impl fmt::Display for ResourceId {
@@ -210,13 +293,33 @@ impl fmt::Display for ResourceId {
 }
 
 /// SHA-256 of some content.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ContentHash([u8; 32]);
 
 impl ContentHash {
     /// Hash of a sequence of bytes.
     pub fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
+    }
+
+    /// Reads a hash.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the text is not `sha256:` and 64 lowercase hexadecimal digits.
+    pub fn parse(text: &str) -> Result<Self, InvalidText> {
+        let digits = text.strip_prefix("sha256:").ok_or(InvalidText)?;
+        let is_lowercase = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+        if digits.len() != 64 || !digits.bytes().all(is_lowercase) {
+            return Err(InvalidText);
+        }
+        let mut bytes = [0; 32];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            let pair = &digits[index * 2..index * 2 + 2];
+            *byte = u8::from_str_radix(pair, 16).map_err(|_| InvalidText)?;
+        }
+        Ok(Self(bytes))
     }
 }
 
@@ -323,6 +426,8 @@ mod tests {
             ("a:stream", ForbiddenCharacter(':')),
             ("a\u{1b}b", ForbiddenCharacter('\u{1b}')),
             ("a?", ForbiddenCharacter('?')),
+            ("a\u{202e}gpj.sh", ForbiddenCharacter('\u{202e}')),
+            ("a\u{200b}", ForbiddenCharacter('\u{200b}')),
             ("a.", TrailingDotOrSpace),
             ("a /b", TrailingDotOrSpace),
             ("NUL", DeviceName),
@@ -352,6 +457,34 @@ mod tests {
             hasher.finish()
         };
         assert_ne!(hash(&["ab", "c"]), hash(&["a", "bc"]));
+    }
+
+    #[test]
+    fn identifiers_and_hashes_read_what_they_write() {
+        let id = ResourceId::parse("harness:skill/review").unwrap();
+        assert_eq!(id.to_string(), "harness:skill/review");
+        for text in [
+            "",
+            "a",
+            "a:skill",
+            "a:otro/b",
+            "A:skill/b",
+            "a:skill/b/c",
+            "a:skill/",
+        ] {
+            assert!(ResourceId::parse(text).is_err(), "{text}");
+        }
+        let hash = ContentHash::of(b"x");
+        let text = hash.to_string();
+        assert_eq!(ContentHash::parse(&text), Ok(hash));
+        for text in [
+            &text[1..],
+            &text[..70],
+            &text.to_uppercase(),
+            &text.replace("2d", "+d"),
+        ] {
+            assert!(ContentHash::parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

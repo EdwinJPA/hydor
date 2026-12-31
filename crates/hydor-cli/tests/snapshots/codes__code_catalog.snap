@@ -6,6 +6,8 @@ cli.usage
 fs.blocked_path
 fs.conflict
 fs.io
+lock.invalid
+lock.unsupported_version
 manifest.invalid_name
 manifest.invalid_targets
 manifest.invalid_toml

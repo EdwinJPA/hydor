@@ -6,6 +6,7 @@ pub mod diagnostic;
 pub mod document;
 pub mod id;
 pub mod ir;
+pub mod lock;
 pub mod manifest;
 pub mod pack;
 pub mod reconcile;

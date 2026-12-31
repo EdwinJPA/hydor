@@ -63,10 +63,23 @@ pub(crate) struct Codes {
 
 impl Node {
     pub(crate) fn from_toml(source: &SourceText, codes: &Codes) -> Result<Self, Diagnostic> {
-        let locate = |offset| Location::at_offset(&source.file, &source.text, offset);
+        if source.text.len() > MAX_TOML_BYTES {
+            return Err(Diagnostic::error(
+                codes.invalid,
+                format!("el archivo ocupa más de {} KiB", MAX_TOML_BYTES / 1024),
+                "déjalo solo con las claves del formato",
+            )
+            .at(Location::start(&source.file)));
+        }
+        let lines = Lines::new(source);
+        let locate = |offset| lines.locate(offset);
         let table = DeTable::parse(&source.text).map_err(|error| {
             let offset = error.span().map_or(0, |span| span.start);
-            syntax_error(codes, "TOML", error.message(), locate(offset))
+            let message = match error.message() {
+                "duplicate key" => "hay una clave repetida",
+                _ => "el TOML no es válido",
+            };
+            syntax_error(codes, message, locate(offset))
         })?;
         Ok(Self {
             location: locate(0),
@@ -83,7 +96,7 @@ impl Node {
             strict_booleans: true,
             allow_numeric_underscores: false,
             with_snippet: false,
-            budget: serde_saphyr::budget! { max_events: 20_000 },
+            budget: serde_saphyr::budget! { max_events: 20_000, max_depth: 32 },
         };
         let locate = |at: &serde_saphyr::Location| Location {
             file: source.file.clone(),
@@ -96,11 +109,14 @@ impl Node {
                 let location = error
                     .location()
                     .map_or_else(|| Location::start(&source.file), |at| locate(&at));
-                let text = error.to_string();
-                let detail = text
-                    .split_once(": ")
-                    .map_or(text.as_str(), |(_, rest)| rest);
-                syntax_error(codes, "YAML", detail, location)
+                let message = match error.without_snippet() {
+                    serde_saphyr::Error::DuplicateMappingKey { key: Some(key), .. } => {
+                        format!("la clave `{key}` está repetida")
+                    }
+                    serde_saphyr::Error::Budget { .. } => "el YAML es demasiado complejo".into(),
+                    _ => "el YAML no es válido".into(),
+                };
+                syntax_error(codes, message, location)
             })
     }
 
@@ -258,13 +274,38 @@ pub(crate) fn check_schema_version(
     }
 }
 
-fn syntax_error(codes: &Codes, format: &str, detail: &str, location: Location) -> Diagnostic {
-    Diagnostic::error(
-        codes.syntax,
-        format!("{format} no válido: {detail}"),
-        "corrige la sintaxis en esa posición",
-    )
-    .at(location)
+/// Most bytes of a TOML file. Finding positions is slow in a huge one.
+const MAX_TOML_BYTES: usize = 256 * 1024;
+
+/// Start of every line of a file, to find positions without reading it again each time.
+struct Lines<'a> {
+    source: &'a SourceText,
+    starts: Vec<usize>,
+}
+
+impl<'a> Lines<'a> {
+    fn new(source: &'a SourceText) -> Self {
+        let breaks = source.text.match_indices('\n').map(|(index, _)| index + 1);
+        Self {
+            source,
+            starts: std::iter::once(0).chain(breaks).collect(),
+        }
+    }
+
+    fn locate(&self, offset: usize) -> Location {
+        let line = self.starts.partition_point(|start| *start <= offset);
+        let start = self.starts.get(line - 1).copied().unwrap_or(0);
+        let before = self.source.text.get(start..offset).unwrap_or_default();
+        Location {
+            file: self.source.file.clone(),
+            line: saturating_u32(line),
+            column: saturating_u32(before.chars().count() + 1),
+        }
+    }
+}
+
+fn syntax_error(codes: &Codes, message: impl Into<String>, location: Location) -> Diagnostic {
+    Diagnostic::error(codes.syntax, message, "corrige la sintaxis en esa posición").at(location)
 }
 
 fn toml_entries(table: &DeTable<'_>, locate: &dyn Fn(usize) -> Location) -> Vec<Entry> {
@@ -489,6 +530,28 @@ mod tests {
     fn rejects_duplicate_keys() {
         assert!(Node::from_yaml(&source("a: 1\na: 2\n"), 1, &CODES).is_err());
         assert!(Node::from_toml(&source("a = 1\na = 2\n"), &CODES).is_err());
+    }
+
+    #[test]
+    fn explains_errors_in_spanish() {
+        let message = |result: Result<Node, Diagnostic>| result.unwrap_err().message;
+        let yaml = |text: &str| message(Node::from_yaml(&source(text), 2, &CODES));
+        assert_eq!(yaml("a: 1\na: 2\n"), "la clave `a` está repetida");
+        assert_eq!(yaml("a: [b\n"), "el YAML no es válido");
+        assert_eq!(
+            yaml(&("[".repeat(60) + &"]".repeat(60))),
+            "el YAML es demasiado complejo"
+        );
+        let toml = |text: &str| message(Node::from_toml(&source(text), &CODES));
+        assert_eq!(toml("a = 1\na = 2\n"), "hay una clave repetida");
+        assert_eq!(toml("a = \n"), "el TOML no es válido");
+    }
+
+    #[test]
+    fn large_documents_are_rejected_before_reading_them() {
+        let text = "a = 1\n".repeat(50_000);
+        let error = Node::from_toml(&source(&text), &CODES).unwrap_err();
+        assert_eq!(error.message, "el archivo ocupa más de 256 KiB");
     }
 
     #[test]
