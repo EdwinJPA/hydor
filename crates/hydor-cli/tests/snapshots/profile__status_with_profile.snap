@@ -1,0 +1,10 @@
+---
+source: crates/hydor-cli/tests/profile.rs
+expression: "sandbox.run(&[\"status\"]).stdout"
+---
+Packs
+  p  sin versión  path+../pack
+
+Recursos del perfil backend
+  aplicado      p:skill/review
+  no incluido   p:skill/deploy

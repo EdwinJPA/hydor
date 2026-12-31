@@ -1,0 +1,6 @@
+---
+source: crates/hydor-cli/tests/profile.rs
+expression: run.stderr
+---
+error: el perfil `nada` no existe
+  = ayuda: los que hay: `backend`, `todo`

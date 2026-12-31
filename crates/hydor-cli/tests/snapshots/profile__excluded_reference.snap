@@ -1,0 +1,11 @@
+---
+source: crates/hydor-cli/tests/profile.rs
+expression: run.stderr
+---
+error: `p:agent/ops` usa `p:skill/deploy`, que el perfil `backend` no incluye
+  ┌─ ../pack/agents/ops.md:3:10
+  │
+3 │ skills: [deploy]
+  │          ^
+  │
+  = ayuda: inclúyelo en `[profiles.backend]`, o quítalo del agent
