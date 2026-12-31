@@ -11,7 +11,7 @@ use hydor_core::reconcile::PLAN_CHANGED;
 use hydor_core::state::Origin;
 use hydor_fs::apply::Stop;
 use hydor_fs::store::{ProjectLock, STATE_FILE, read};
-use support::{Project, link_file, link_folder, path, tells_case_apart};
+use support::{EXCLUDED, Project, link_file, link_folder, path, tells_case_apart};
 
 fn failure(result: Result<(), Stop>) -> (Option<String>, hydor_core::diagnostic::Code) {
     match result.unwrap_err() {
@@ -461,4 +461,67 @@ fn a_failed_deletion_leaves_no_folder_without_owner() {
     assert_eq!(failure(result), (Some("out/b/y".to_owned()), PLAN_CHANGED));
     let left: Vec<String> = project.tree().into_iter().collect();
     assert_eq!(left, ["out/", "out/b/", "out/b/y"]);
+}
+
+#[test]
+fn a_block_that_cannot_be_written_keeps_its_record() {
+    let project = Project::in_repository();
+    let exclude = ".git/info/exclude";
+    project.sync(&[("out/a", "uno")]).unwrap();
+    let written = project.text(exclude).unwrap();
+    let prepared = project.prepare(&[("out/b", "uno")]);
+    project.write(exclude, &format!("{written}# >>> hydor .\n"));
+    let result = project.apply(&prepared, &mut || ControlFlow::Continue(()));
+    assert_eq!(failure(result), (None, PLAN_CHANGED));
+    project.write(exclude, &written);
+    project.sync(&[]).unwrap();
+    assert_eq!(project.text(exclude).as_deref(), Some(EXCLUDED));
+}
+
+#[test]
+fn a_folder_that_becomes_a_link_is_not_followed() {
+    let project = Project::in_repository();
+    let prepared = project.prepare(&[("out/a", "uno")]);
+    let git = project.root().join(".git");
+    std::fs::rename(git.join("info"), project.root().join("fuera")).unwrap();
+    link_folder(&project.root().join("fuera"), &git.join("info"));
+    let result = project.apply(&prepared, &mut || ControlFlow::Continue(()));
+    assert_eq!(failure(result).1, PLAN_CHANGED);
+    assert_eq!(project.text("fuera/exclude").as_deref(), Some(EXCLUDED));
+}
+
+#[test]
+fn worktrees_never_lose_the_block_of_another() {
+    let main = Project::in_repository();
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let worktrees = names.map(|name| {
+        let own = format!(".git/worktrees/{name}");
+        main.write(&format!("{own}/commondir"), "../..\n");
+        let worktree = Project::new();
+        let target = main.root().join(&own);
+        let target = target.to_str().unwrap().replace('\\', "/");
+        worktree.write(".git", &format!("gitdir: {target}\n"));
+        worktree
+    });
+    std::thread::scope(|scope| {
+        for worktree in &worktrees {
+            scope.spawn(|| {
+                for _ in 0..8 {
+                    worktree.sync(&[("out/a", "uno")]).unwrap();
+                    worktree.sync(&[]).unwrap();
+                }
+                worktree.sync(&[("out/a", "uno")]).unwrap();
+            });
+        }
+    });
+    let text = main.text(".git/info/exclude").unwrap();
+    for name in names {
+        let start = format!("# >>> hydor .@{name}\n");
+        assert_eq!(text.matches(&start).count(), 1, "{text}");
+    }
+    for worktree in &worktrees {
+        worktree.sync(&[]).unwrap();
+    }
+    let left = main.text(".git/info/exclude").unwrap();
+    assert_eq!(left.trim_end(), EXCLUDED);
 }

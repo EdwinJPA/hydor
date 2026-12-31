@@ -25,6 +25,10 @@ pub(crate) const STATE_TEMP: &str = ".hydor/state.tmp";
 pub(crate) const LOCK_TEMP: &str = ".hydor/lock.tmp";
 /// Next `.worktreeinclude`, before it takes the place of the other one.
 pub(crate) const BLOCK_TEMP: &str = ".hydor/block.tmp";
+/// Next manifest, before it takes the place of the other one.
+const MANIFEST_TEMP: &str = ".hydor/manifest.tmp";
+/// What the team wants.
+pub const MANIFEST_FILE: &str = "hydor.toml";
 /// Exact content of the packs.
 pub const LOCK_FILE: &str = "hydor.lock";
 
@@ -78,6 +82,16 @@ fn check_links(root: &Path, path: &str) -> Result<(), Diagnostic> {
 pub fn write_lock(root: &Path, text: &str) -> Result<(), Diagnostic> {
     let done = atomic::replace(&root.join(LOCK_FILE), &root.join(LOCK_TEMP), text);
     done.map_err(|error| write_error(LOCK_FILE, &error))
+}
+
+/// Writes `hydor.toml`. The caller has the right to change the project.
+///
+/// # Errors
+///
+/// Fails if it cannot be written.
+pub fn write_manifest(root: &Path, text: &str) -> Result<(), Diagnostic> {
+    let done = atomic::replace_kept(&root.join(MANIFEST_FILE), &root.join(MANIFEST_TEMP), text);
+    done.map_err(|error| write_error(MANIFEST_FILE, &error))
 }
 
 /// Explains that a file of Hydor cannot be written.
@@ -175,7 +189,7 @@ impl ProjectLock {
         if root.join(STATE_FILE).exists() {
             return;
         }
-        for temp in [STATE_TEMP, LOCK_TEMP, BLOCK_TEMP] {
+        for temp in [STATE_TEMP, LOCK_TEMP, BLOCK_TEMP, MANIFEST_TEMP] {
             let _ = fs::remove_file(root.join(temp));
         }
         remove_lock(self.file, &root.join(SYNC_FILE));

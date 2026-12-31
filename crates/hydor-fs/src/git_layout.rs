@@ -107,3 +107,23 @@ fn follow(folder: &Path, target: &str) -> Option<PathBuf> {
         == 2;
     (!is_remote && !target.is_empty()).then(|| folder.join(target))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_machines_are_never_looked_at() {
+        for target in [
+            "//servidor/x",
+            "\\\\servidor\\x",
+            "/\\servidor/x",
+            "\\/servidor/x",
+            "",
+        ] {
+            assert_eq!(follow(Path::new("a"), target), None, "{target}");
+        }
+        assert!(follow(Path::new("a"), "../x//y").is_some());
+        assert!(follow(Path::new("a"), "/x").is_some());
+    }
+}

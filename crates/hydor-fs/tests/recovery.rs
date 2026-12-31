@@ -220,3 +220,28 @@ fn settings_edited_after_death_are_not_lost() {
         );
     }
 }
+
+#[test]
+fn a_repository_created_later_is_recovered_too() {
+    let without_git = || {
+        let project = Project::new();
+        project.sync(BEFORE).unwrap();
+        project.make_repository();
+        project
+    };
+    let mut steps = 0;
+    loop {
+        let project = without_git();
+        if !die(&project, BEFORE, steps) {
+            break;
+        }
+        project.sync(BEFORE).unwrap();
+        assert!(project.text(INCLUDE).is_some());
+        project.sync(&[]).unwrap();
+        assert_eq!(project.text(INCLUDE), None, "after {steps} steps");
+        let excluded = project.text(EXCLUDE);
+        assert_eq!(excluded.as_deref(), Some(EXCLUDED), "after {steps} steps");
+        steps += 1;
+    }
+    assert!(steps > 3);
+}

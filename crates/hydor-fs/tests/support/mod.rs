@@ -112,10 +112,14 @@ impl Project {
     /// Project in a repository where the user already ignores something.
     pub fn in_repository() -> Self {
         let project = Self::new();
-        project.write(".git/HEAD", "ref: refs/heads/main\n");
-        project.write(".git/info/exclude", EXCLUDED);
-        fs::create_dir(project.root().join(".git/objects")).unwrap();
+        project.make_repository();
         project
+    }
+
+    pub fn make_repository(&self) {
+        self.write(".git/HEAD", "ref: refs/heads/main\n");
+        self.write(".git/info/exclude", EXCLUDED);
+        fs::create_dir(self.root().join(".git/objects")).unwrap();
     }
 
     pub fn root(&self) -> &Path {
