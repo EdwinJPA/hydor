@@ -200,7 +200,7 @@ fn check_paths(meta: &Meta, grants: &[Grant], findings: &mut Findings) {
                 Diagnostic::error(
                     FOREIGN_EXECUTABLE_PATH,
                     format!("`{}` usa `{path}`, que no es suyo", meta.id),
-                    "copia lo que necesita a su propia carpeta: así, si cambia, se vuelve a preguntar",
+                    "copia lo que necesita a su propia carpeta y no uses `..`: así, si cambia, se vuelve a preguntar",
                 )
                 .with_resource(meta.id.clone())
                 .at(grant.location.clone()),

@@ -1,8 +1,9 @@
 //! Commands that use files of another resource. Those could change without asking again.
 
 /// A path inside `.claude/` that a command uses and that is not of its resource. `own` is the
-/// folder of the resource, if it has one. Quotes and escapes do not hide it. Other tricks do, such as
-/// changing folder first: whoever approves the command sees them.
+/// folder of the resource, if it has one. A `..` after it could lead anywhere, so it counts too.
+/// Quotes and escapes hide nothing. Other tricks do, such as changing folder first: whoever approves
+/// the command sees them.
 pub(crate) fn path(command: &str, own: Option<&str>) -> Option<String> {
     let own: Vec<&str> = own.into_iter().flat_map(|own| own.split('/')).collect();
     let unquoted = command.replace(['"', '\''], "");
@@ -21,6 +22,7 @@ fn find<'a>(text: &'a str, own: &[&str]) -> Option<&'a str> {
     });
     let mut starts: Vec<(usize, usize, bool)> = starts.collect();
     starts.sort_unstable();
+    let ups = ups(&lower);
     let mut already_read = 0;
     for (start, end, is_own) in starts {
         if start < already_read || !is_whole_name(&lower, start, end) {
@@ -32,6 +34,10 @@ fn find<'a>(text: &'a str, own: &[&str]) -> Option<&'a str> {
         already_read = end + length;
         if !stays_in(base, &rest[..length], own) {
             return Some(&text[start..already_read]);
+        }
+        let next = ups.partition_point(|up| *up <= end);
+        if let Some(up) = ups.get(next) {
+            return Some(&text[start..*up]);
         }
     }
     None
@@ -52,6 +58,17 @@ fn is_whole_name(text: &str, start: usize, end: usize) -> bool {
 
 fn is_end(character: char) -> bool {
     character.is_whitespace() || "\"'`;|&()<>,:=".contains(character)
+}
+
+/// Where each `..` of a text that is a part of a path ends.
+fn ups(text: &str) -> Vec<usize> {
+    let is_separator = |character: char| character == '/' || character == '\\';
+    let found = text.match_indices("..").filter(|(start, dots)| {
+        let after = text[start + dots.len()..].chars().next();
+        text[..*start].ends_with(is_separator)
+            && after.is_none_or(|after| is_separator(after) || is_end(after))
+    });
+    found.map(|(start, dots)| start + dots.len()).collect()
 }
 
 /// Whether a path that starts at `base` ends inside the folder `own`.
@@ -82,12 +99,11 @@ mod tests {
         for command in [
             "ls",
             "bash .claude/skills/a/run.sh --all",
-            "bash ./.claude/skills/a/docs/../run.sh",
             "Bash(.claude/skills/a/run.sh:*)",
             "cd .claude/skills/a && ls",
             r"pwsh .claude\skills\a\run.ps1",
             "${CLAUDE_SKILL_DIR}/run.sh",
-            "$CLAUDE_SKILL_DIR/docs/../run.sh",
+            "$CLAUDE_SKILL_DIR/docs/a..b ../x",
             "cat ~/.claude.json mi.claude/x",
         ] {
             assert_eq!(path(command, OWN), None, "{command}");
@@ -131,6 +147,35 @@ mod tests {
             ("${CLAUDE_SKILL_DIR}/../b/x", "CLAUDE_SKILL_DIR}/../b/x"),
         ] {
             assert_eq!(path(command, OWN).as_deref(), Some(expected), "{command}");
+        }
+    }
+
+    #[test]
+    fn nothing_goes_up_after_an_own_path() {
+        for (command, expected) in [
+            (
+                "sh .claude/skills/a/docs/../run.sh",
+                ".claude/skills/a/docs/../run.sh",
+            ),
+            (
+                "sh \".claude/skills/a/d d/../../b/x\"",
+                ".claude/skills/a/d d/..",
+            ),
+            (
+                "sh .claude/skills/a/x,x/../../b/x",
+                ".claude/skills/a/x,x/..",
+            ),
+            ("sh .claude/skills/a/x=x/..", ".claude/skills/a/x=x/.."),
+            (
+                r"sh .claude\skills\a\x:x\..\..\b",
+                r".claude\skills\a\x:x\..",
+            ),
+        ] {
+            let found = path(command, OWN);
+            assert!(
+                found.is_some_and(|found| expected.starts_with(&found)),
+                "{command}"
+            );
         }
     }
 
