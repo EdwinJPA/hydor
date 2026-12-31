@@ -146,3 +146,106 @@ fn verbose_output_goes_to_stderr() {
     assert!(details.stderr.contains(MAIN), "{}", details.stderr);
     assert!(!details.stderr.contains("Pasos"));
 }
+
+#[test]
+fn a_busy_project_is_left_alone() {
+    let sandbox = Sandbox::with_skill();
+    assert_eq!(sandbox.run(&["sync"]).code, 0);
+    sandbox.write(
+        "pack/skills/review/SKILL.md",
+        SKILL.replace("Pasos", "Otros"),
+    );
+    let before = sandbox.contents();
+    let lock = hydor_fs::store::ProjectLock::acquire(&sandbox.path("project")).unwrap();
+    for command in ["sync", "clean"] {
+        let run = sandbox.run(&[command, "--json"]);
+        assert_eq!(
+            (run.code, run.codes()),
+            (1, vec!["fs.locked".to_owned()]),
+            "{command}"
+        );
+    }
+    drop(lock);
+    assert_eq!(sandbox.contents(), before);
+    assert_eq!(sandbox.run(&["sync"]).code, 0);
+}
+
+#[test]
+fn a_linked_destination_blocks() {
+    let sandbox = Sandbox::with_skill();
+    sandbox.write("mine.md", SKILL);
+    std::fs::create_dir_all(sandbox.path("project/.claude/skills/review")).unwrap();
+    let link = sandbox.path("project/.claude/skills/review/SKILL.md");
+    support::link_file(&sandbox.path("mine.md"), &link);
+    let run = sandbox.run(&["sync", "--json"]);
+    assert_eq!(
+        (run.code, run.codes()),
+        (3, vec!["fs.blocked_path".to_owned()])
+    );
+}
+
+/// Keeps other programs from replacing or deleting a file while it lives.
+#[cfg(windows)]
+fn hold(path: &std::path::Path) -> impl Sized {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn hold(path: &std::path::Path) -> impl Sized {
+    use std::os::unix::fs::PermissionsExt;
+    struct Closed(std::path::PathBuf);
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            let open = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&self.0, open).unwrap();
+        }
+    }
+    let folder = path.parent().unwrap().to_owned();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    Closed(folder)
+}
+
+#[test]
+fn failures_say_what_was_done() {
+    let sandbox = Sandbox::with_skill();
+    sandbox.write("pack/skills/review/a.md", "uno\n");
+    sandbox.write("pack/skills/review/docs/b.md", "uno\n");
+    assert_eq!(sandbox.run(&["sync"]).code, 0);
+    sandbox.write("pack/skills/review/a.md", "dos\n");
+    sandbox.write("pack/skills/review/docs/b.md", "dos\n");
+    let folder = ".claude/skills/review";
+    let busy = sandbox.path("project").join(folder).join("docs/b.md");
+    let held = hold(&busy);
+
+    let run = sandbox.run(&["sync", "--json"]);
+    assert_eq!((run.code, run.codes()), (1, vec!["fs.io".to_owned()]));
+    let data = &run.json()["data"];
+    assert_eq!(
+        (&data["applied"], &data["failed_at"]),
+        (&false.into(), &1.into())
+    );
+    assert_eq!(sandbox.text(&format!("{folder}/a.md")), "dos\n");
+
+    let run = sandbox.run(&["clean", "--json"]);
+    assert_eq!((run.code, run.codes()), (1, vec!["fs.io".to_owned()]));
+    let removed = &run.json()["data"]["removed"];
+    let removed: Vec<&str> = removed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        removed,
+        [format!("{folder}/SKILL.md"), format!("{folder}/a.md")]
+    );
+    assert!(sandbox.run(&["clean"]).stderr.contains("docs/b.md"));
+    drop(held);
+    assert_eq!(sandbox.run(&["clean"]).code, 0);
+    assert!(!sandbox.path("project/.claude").exists());
+}

@@ -1,0 +1,22 @@
+---
+source: crates/hydor-cli/tests/trust.rs
+expression: "format!(\"{}----\\n{}\", run.stdout, run.stderr)"
+---
+claude (loose)
+  + .claude/skills/review/SKILL.md  p:skill/review
+  + .claude/skills/review/run.sh    p:skill/review
+
+Necesitan tu aprobación
+  p:skill/review  pide permiso por primera vez
+    amplía los permisos del agente  (../pack/skills/review/SKILL.md:5)
+      │ Bash(.claude/skills/review/run.sh)
+
+2 cambios; hydor.lock se actualiza; 1 recurso necesita tu aprobación
+----
+error: `p:skill/review` necesita tu aprobación
+  ┌─ ../pack/skills/review/SKILL.md:5:20
+  │
+5 │     allowed-tools: Read, Bash(.claude/skills/review/run.sh)
+  │                    ^
+  │
+  = ayuda: revisa lo que pide y repite la orden con `--approve p:skill/review`

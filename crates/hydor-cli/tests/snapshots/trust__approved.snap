@@ -1,0 +1,11 @@
+---
+source: crates/hydor-cli/tests/trust.rs
+expression: run.stdout
+---
+claude (loose)
+  + .claude/skills/review/SKILL.md  p:skill/review
+  + .claude/skills/review/run.sh    p:skill/review
+
+2 cambios; hydor.lock se actualiza
+Aplicado
+Recursos aprobados: 1
