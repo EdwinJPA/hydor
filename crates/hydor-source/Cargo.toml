@@ -1,0 +1,10 @@
+[package]
+name = "hydor-source"
+description = "Pack sources and cache."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
