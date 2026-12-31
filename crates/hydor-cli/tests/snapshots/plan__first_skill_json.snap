@@ -1,0 +1,50 @@
+---
+source: crates/hydor-cli/tests/plan.rs
+expression: "json.stdout.replace(&version, \"\\\"[version]\\\"\")"
+---
+{
+  "schema_version": 1,
+  "hydor_version": "[version]",
+  "command": "plan",
+  "ok": true,
+  "data": {
+    "plan_hash": "sha256:8d8b43c095760198e5033bbf85964f6ea08f0865cb30c0a1a1befd66b2f9de19",
+    "summary": {
+      "create": 1,
+      "update": 0,
+      "delete": 0,
+      "adopt": 0,
+      "requires_trust": 0,
+      "blocked": 0
+    },
+    "targets": [
+      {
+        "target": "claude",
+        "mode": "loose",
+        "changes": [
+          {
+            "action": "create",
+            "resource": "harness:skill/review",
+            "resource_kind": "skill",
+            "resource_name": "review",
+            "pack": "harness",
+            "description": "Revisa un cambio contra la lista del equipo. Úsala antes de abrir un PR.",
+            "trust": null,
+            "operations": [
+              {
+                "op": "write",
+                "path": ".claude/skills/review/SKILL.md"
+              },
+              {
+                "op": "write",
+                "path": ".claude/skills/review/docs/lista.md"
+              }
+            ]
+          }
+        ],
+        "blockers": []
+      }
+    ]
+  },
+  "diagnostics": []
+}

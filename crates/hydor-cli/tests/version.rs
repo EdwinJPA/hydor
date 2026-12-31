@@ -24,7 +24,7 @@ fn unknown_argument_exits_with_one() {
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("hydor --version")
+            .contains("`--nope`")
     );
     assert_eq!(output.status.code(), Some(1));
 }

@@ -1,0 +1,7 @@
+schema_version = 1
+
+[pack]
+name = "first-skill"
+version = "1.0.0"
+kind = "harness"
+description = "Una skill con un asset"

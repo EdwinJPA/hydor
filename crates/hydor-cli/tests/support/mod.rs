@@ -1,0 +1,110 @@
+//! Temporary projects and the `hydor` binary.
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    reason = "each test file uses a part, and test helpers may panic"
+)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+use tempfile::TempDir;
+
+pub const PACK: &str = "schema_version = 1\n[pack]\nname = \"p\"\n";
+pub const MANIFEST: &str = "schema_version = 1\n[project]\ntargets = [\"claude\"]\n[sources]\np = { path = \"../pack\" }\n";
+pub const SKILL: &str = "---\ndescription: Revisa\n---\nPasos\n";
+
+/// What a run of the binary produced.
+pub struct Run {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Run {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.stdout).unwrap()
+    }
+
+    pub fn codes(&self) -> Vec<String> {
+        let found = self.json()["diagnostics"].clone();
+        let found = found.as_array().unwrap().iter();
+        found
+            .map(|found| found["code"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+/// Folder with a project and the pack that it uses.
+pub struct Sandbox {
+    folder: TempDir,
+}
+
+impl Sandbox {
+    pub fn new() -> Self {
+        let sandbox = Self {
+            folder: tempfile::tempdir().unwrap(),
+        };
+        sandbox.write("project/hydor.toml", MANIFEST);
+        sandbox.write("pack/hydor-pack.toml", PACK);
+        sandbox
+    }
+
+    pub fn with_skill() -> Self {
+        let sandbox = Self::new();
+        sandbox.write("pack/skills/review/SKILL.md", SKILL);
+        sandbox
+    }
+
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.folder.path().join(path)
+    }
+
+    pub fn write(&self, path: &str, text: impl AsRef<[u8]>) {
+        let path = self.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    pub fn run(&self, args: &[&str]) -> Run {
+        run_in(&self.path("project"), args)
+    }
+
+    /// Every file and folder of the project, with its content and modification time.
+    pub fn tree(&self) -> BTreeMap<PathBuf, (Option<Vec<u8>>, SystemTime)> {
+        let mut tree = BTreeMap::new();
+        let mut pending = vec![self.path("project")];
+        while let Some(path) = pending.pop() {
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let bytes = metadata.is_file().then(|| fs::read(&path).unwrap());
+            if metadata.is_dir() {
+                let entries = fs::read_dir(&path).unwrap();
+                pending.extend(entries.map(|entry| entry.unwrap().path()));
+            }
+            tree.insert(path, (bytes, metadata.modified().unwrap()));
+        }
+        tree
+    }
+}
+
+pub fn run_in(folder: &Path, args: &[&str]) -> Run {
+    let output = Command::new(env!("CARGO_BIN_EXE_hydor"))
+        .args(args)
+        .current_dir(folder)
+        .env_remove("NO_COLOR")
+        .output()
+        .unwrap();
+    Run {
+        code: output.status.code().unwrap(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+pub fn repository() -> PathBuf {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    crates.parent().unwrap().to_owned()
+}

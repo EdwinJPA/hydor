@@ -13,5 +13,16 @@ workspace = true
 name = "hydor"
 path = "src/main.rs"
 
+[dependencies]
+clap.workspace = true
+hydor-core.workspace = true
+hydor-fs.workspace = true
+hydor-source.workspace = true
+hydor-target-claude.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
 [dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
 toml.workspace = true

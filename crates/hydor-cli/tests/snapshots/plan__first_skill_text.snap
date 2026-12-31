@@ -1,0 +1,9 @@
+---
+source: crates/hydor-cli/tests/plan.rs
+expression: text.stdout
+---
+claude (loose)
+  + .claude/skills/review/SKILL.md       harness:skill/review
+  + .claude/skills/review/docs/lista.md  harness:skill/review
+
+2 cambios

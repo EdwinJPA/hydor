@@ -1,0 +1,2 @@
+- Las pruebas pasan.
+- La documentación está al día.

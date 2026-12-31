@@ -1,0 +1,11 @@
+---
+source: crates/hydor-cli/tests/plan.rs
+expression: run.stderr
+---
+error: `name` es `revisar` y su archivo o carpeta se llama `review`
+  ┌─ ../pack/skills/review/SKILL.md:2:7
+  │
+2 │ name: revisar
+  │       ^
+  │
+  = ayuda: usa el mismo nombre en los dos sitios
