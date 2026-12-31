@@ -51,6 +51,12 @@ Hydor MUST rechazar el contenido de un commit cuyo hash no coincide con el del l
 - **WHEN** se ejecuta `hydor sync`
 - **THEN** se vuelve a leer del repositorio y el resultado es el correcto
 
+#### Scenario: Lock que contradice al manifiesto
+
+- **GIVEN** un manifiesto con un `rev` y un lock con otro commit
+- **WHEN** se ejecuta `hydor sync`
+- **THEN** se usa el `rev` del manifiesto y el lock se actualiza
+
 #### Scenario: Lock alterado
 
 - **GIVEN** un `hydor.lock` con otro hash para el mismo commit
@@ -76,6 +82,18 @@ Hydor MUST NOT ejecutar nada del repositorio ni aceptar un transporte fuera de `
 - **GIVEN** `git = "ext::sh -c id"`, o una URL que empieza por `-`
 - **WHEN** se carga el manifiesto
 - **THEN** termina con código 1 y `manifest.invalid_url`, sin ejecutar git
+
+#### Scenario: Proyecto que parece un repositorio
+
+- **GIVEN** un proyecto clonado con `HEAD`, `config`, `objects/` y `refs/`, cuya configuración ejecuta un comando
+- **WHEN** se ejecuta `hydor plan` dentro de él
+- **THEN** el comando no se ejecuta
+
+#### Scenario: Árbol sin fin
+
+- **GIVEN** un repositorio de pocos bytes con un billón de rutas
+- **WHEN** se resuelve
+- **THEN** el diagnóstico es `pack.limit_exceeded`, sin leerlas todas
 
 #### Scenario: Enlace simbólico en el repositorio
 

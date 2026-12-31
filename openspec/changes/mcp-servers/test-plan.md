@@ -7,7 +7,7 @@
 | pack-format / Lectura de servidores | unit | `hydor-core/src/pack/mcp.rs`: `reads_http_server_with_header`, `rejects_two_transports`, `rejects_pack_root`, `rejects_url_without_http_scheme`, `errors_never_carry_the_text_of_the_file`; `src/validate.rs`: `warns_about_plain_http_to_other_host` |
 | resource-validation / Sin secretos | unit | `hydor-core/src/validate.rs`: `rejects_literal_secret_without_showing_it`, `accepts_sensitive_name_with_variable`, `accepts_ordinary_literal` |
 | resource-validation / Referencias a servidores | unit | `hydor-core/src/select.rs`: `resolves_server_in_other_pack`, `locates_unresolved_server` |
-| shared-json / Claves de objeto | unit | `hydor-core/src/reconcile.rs`: filas 1 a 14 con claves, como tabla `json_key_rows`; `hydor-fs/src/json_edit.rs`: `keys_round_trip_preserves_bytes` |
+| shared-json / Claves de objeto | unit | `hydor-core/src/reconcile.rs`: filas 1 a 11 con claves, como tabla `json_key_rows`, y 12 a 14 en `keys_of_a_file_that_cannot_be_used` y `rows_13_and_14_apply_to_keys_that_nobody_wants`; `hydor-fs/src/json_edit.rs`: `keys_round_trip_preserves_bytes` |
 | shared-json / Claves de objeto | e2e | `hydor-cli/tests/mcp.rs`: `team_server_is_untouched`, `reports_key_conflict`, `teammate_clone_adopts_committed_server` |
 | claude-output / Servidor MCP | unit | `hydor-target-claude/src/mcp.rs`: `renders_http_server`, `renders_project_dir`, `rejects_literal_placeholder`, `grants_show_url_and_command` |
 

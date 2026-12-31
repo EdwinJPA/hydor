@@ -40,9 +40,9 @@ struct Edited { text: Option<String>, containers: BTreeSet<JsonPointer> }
 - `FileOp` gana `EditJson { path, array, edit, visibility, before }`: una operación por entrada, porque cada una es de un recurso. `hydor-fs` junta todas las de un archivo en una sola escritura.
 - `apply_edits` recibe los contenedores que creó Hydor y quita los que quedan vacíos; sin texto, el archivo se borra.
 - `Target` gana `may_edit(file, array)`, con la misma función que `may_own`.
-- `Observed` gana, por archivo JSON, los hashes de las entradas de cada arreglo que interesa, o el error de lectura.
-- `apply_edits` inserta con coma final desactivada, sigue la sangría del archivo y no añade salto de línea final si no lo había.
-- Bash: `"${CLAUDE_PROJECT_DIR}/…"` y `"$VAR"`. PowerShell: `"${CLAUDE_PROJECT_DIR}/…"` y `$env:VAR`. Exec: sin comillas.
+- `Observed` gana, por archivo JSON, los valores de las entradas de cada arreglo que interesa y cuáles tienen un comentario dentro, o el error de lectura.
+- `apply_edits` inserta con coma final solo si el archivo ya las usa (ADR-0016), sigue la sangría del archivo y no añade salto de línea final si no lo había.
+- Bash: `"${CLAUDE_PROJECT_DIR}/…"` y `"$VAR"`. PowerShell: `"${CLAUDE_PROJECT_DIR}/…"` y `${env:VAR}`. Exec: sin comillas.
 
 ## Errors
 
@@ -73,7 +73,7 @@ Claude Code escribe en `settings.local.json` mientras se usa. La comprobación p
 
 ## Observability
 
-- `-vv` muestra el puntero de cada edición, no el valor.
+- `-vv` muestra cada archivo escrito, no los valores. El plan ya muestra el puntero de cada edición.
 
 ## Performance
 
@@ -84,7 +84,8 @@ N/A.
 - El texto nuevo se calcula antes de escribir nada: si el archivo cambió desde el plan, no se aplica ninguna parte.
 - El hash del plan no incluye posiciones ni el resto del archivo: que Claude Code escriba otra clave no invalida `--expect-plan`.
 - Todas las ediciones de un archivo se aplican en una sola escritura: así el diario decide con un hash por archivo.
-- Las entradas se quitan de mayor a menor índice, para que los demás no cambien.
+- Cada entrada se localiza por su índice antes de cambiar ninguna: así el orden no importa.
+- El editor se llevaría el comentario que sigue a lo que se quita. En ese caso se deja una marca en su lugar, con un texto que no está en el archivo ni en lo que se escribe, y se corta al final.
 
 ## Risks
 

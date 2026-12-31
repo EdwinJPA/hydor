@@ -14,7 +14,7 @@ Si `git status` se llena de archivos generados, alguien los commitea; y si un wo
 
 - **Increment:** `daily-use`
 - **ADRs:** ADR-0010
-- **Components and modules:** `blocks` en `hydor-core`; `managed_block` y `git_layout` en `hydor-fs`
+- **Components and modules:** `blocks` en `hydor-core`; `blocks` y `git_layout` en `hydor-fs`
 - **Data written / read:** `.git/info/exclude`, `.worktreeinclude`; `blocks` del state
 - **Contracts provided / consumed:** state
 - **NFRs:** NFR-3, NFR-4, NFR-5, NFR-7

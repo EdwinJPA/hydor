@@ -9,6 +9,8 @@
 | source-resolution / Contenido verificado | integration | `hydor-source/tests/resolve.rs`: `rebuilds_altered_tree`, `rejects_altered_lock_hash` |
 | source-resolution / Mismos bytes | integration | `hydor-source/tests/git.rs`: `attributes_and_autocrlf_do_not_change_hash` |
 | source-resolution / Fuentes no confiables | integration | `hydor-source/tests/git.rs`: `rejects_symlink_entry`, `rejects_submodule_entry`, `rejects_lfs_pointer`; `hydor-core/src/git.rs`: `rejects_dangerous_urls` |
+| source-resolution / Fuentes no confiables | e2e | `hydor-cli/tests/git_sources.rs`: `the_folder_of_the_user_configures_nothing`; `hydor-source/tests/git.rs`: `stops_reading_a_tree_that_never_ends`, `a_git_that_does_not_finish_is_stopped`, `the_configuration_cannot_choose_an_unencrypted_transport` |
+| source-resolution / Contenido verificado | integration | `hydor-source/tests/resolve.rs`: `a_lock_cannot_mix_two_versions` |
 | source-resolution / Fallos comprensibles | integration | `hydor-source/tests/resolve.rs`: `reports_missing_commit`, `reports_what_fails` |
 | source-resolution / Sin conexión | e2e | `hydor-cli/tests/git_sources.rs`: `cached_plan_runs_no_git`, con un `PATH` sin `git` |
 | project-manifest / Fuentes git | unit | `hydor-core/src/manifest.rs`: `rejects_two_references`, `hides_credentials_in_error`; `src/git.rs`: `accepts_encrypted_and_local_addresses`, `rejects_secrets_in_the_address` |

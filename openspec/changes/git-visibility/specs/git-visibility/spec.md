@@ -26,6 +26,12 @@ Tras `sync`, los artefactos privados y `.hydor/` MUST quedar ignorados por git s
 - **WHEN** se ejecuta `hydor sync`
 - **THEN** los artefactos de `apps/web/.claude/` quedan ignorados y no se escribe `.worktreeinclude`, lo que se informa con `fs.worktree_unsupported`
 
+#### Scenario: `.git` falso
+
+- **GIVEN** un `.git` que señala a una carpeta que no es un repositorio, o a otra máquina
+- **WHEN** se ejecuta `hydor sync`
+- **THEN** no se escribe nada fuera del proyecto
+
 ### Requirement: Bloque propio
 
 Hydor MUST escribir solo dentro de su bloque y conservar todo lo demás del archivo.
@@ -58,6 +64,12 @@ Cada worktree MUST tener su propio bloque en el archivo de exclusión compartido
 - **WHEN** se ejecuta `hydor clean` en uno
 - **THEN** lo generado en el otro sigue ignorado
 
+#### Scenario: Varios a la vez
+
+- **GIVEN** cuatro worktrees del mismo repositorio
+- **WHEN** se ejecuta `hydor sync` en todos a la vez
+- **THEN** los cuatro bloques quedan escritos
+
 ### Requirement: Llevar lo generado a los worktrees
 
 Hydor MUST listar en `.worktreeinclude` los artefactos privados y el state.
@@ -66,7 +78,7 @@ Hydor MUST listar en `.worktreeinclude` los artefactos privados y el state.
 
 - **GIVEN** un proyecto sincronizado
 - **WHEN** Claude Code crea un worktree
-- **THEN** contiene los artefactos y `hydor plan` en él no muestra cambios ni conflictos
+- **THEN** contiene los artefactos, git no los muestra y `hydor plan` en él no tiene cambios en ningún recurso ni conflictos
 
 ### Requirement: Sin git
 
@@ -76,4 +88,4 @@ En una carpeta sin repositorio, `sync` MUST funcionar igual, sin escribir ningun
 
 - **GIVEN** una carpeta sin `.git` en ella ni en las superiores
 - **WHEN** se ejecuta `hydor sync`
-- **THEN** termina con código 0 e informa con `fs.no_git`
+- **THEN** termina con código 0 y no escribe ninguno de los dos archivos

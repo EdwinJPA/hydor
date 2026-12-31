@@ -10,33 +10,34 @@
 
 | Module | Responsibility | May depend on |
 | --- | --- | --- |
-| `hydor-core::blocks` | Patrones a partir de los artefactos `Private`; filas B1 a B6 | `target`, `state` |
+| `hydor-core::blocks` | Patrones a partir de los artefactos `Private`; filas B1 a B6 sobre un texto; plan de los bloques | `id`, `diagnostic` |
 | `hydor-fs::git_layout` | Localizar repositorio, prefijo, worktree y archivo de exclusión | — |
-| `hydor-fs::managed_block` | Leer y sustituir un bloque en un texto, sin disco | — |
+| `hydor-fs::blocks` | Leer los dos archivos y aplicar un bloque sobre su contenido actual | `git_layout`, `store` |
 
 ## Interfaces
 
 ```rust
-pub struct GitLayout { pub exclude_file: PathBuf, pub prefix: RelPrefix, pub worktree: Option<String> }
-pub fn git_layout(project_root: &Path) -> std::io::Result<Option<GitLayout>>;
+// hydor-core::blocks
+pub struct Repository { pub id: String, pub prefix: String }
+pub struct Block { pub file: BlockFile, pub id: String, pub lines: BTreeSet<String>, pub known: BTreeSet<String>, pub registered: Vec<BlockRecord> }
+impl Block { pub fn rewrite(&self, text: Option<&str>) -> Result<Rewritten, BrokenBlock>; }
+pub fn patterns(files: impl IntoIterator<Item = (&ResourceId, &RelPath)>, prefix: &str) -> BTreeSet<String>;
+pub struct BlockPlan { pub edits: Vec<BlockEdit>, pub records: Vec<BlockRecord>, pub blockers: Vec<Diagnostic>, pub notes: Vec<Diagnostic> }
+impl Blocks<'_> { pub fn plan(&self, texts: &BlockTexts) -> BlockPlan; }
 
-pub fn exclude_patterns(desired: &DesiredState, prefix: &RelPrefix) -> Vec<String>;
-pub fn worktree_patterns(desired: &DesiredState) -> Vec<String>;
-
-pub enum BlockState { Missing, Present { lines: Vec<String> }, Broken }
-pub fn read_block(text: &str, id: &str) -> BlockState;
-pub fn write_block(text: &str, id: &str, lines: &[String], foreign: &[String]) -> String;
-pub fn remove_block(text: &str, id: &str, foreign: &[String], remove_newline: bool) -> String;
+// hydor-fs
+pub fn git_layout(root: &Path) -> Option<GitLayout>;
+pub fn read_blocks(root: &Path, git: Option<&GitLayout>) -> BlockTexts;
 ```
 
-- Una carpeta que contiene solo artefactos de un recurso se oculta entera, por ejemplo `/.claude/skills/review/`; los archivos sueltos, uno a uno.
-- Las líneas ajenas son las del bloque que no salen de los artefactos registrados en el state.
+- La carpeta de una skill o de los assets de un hook se oculta entera, por ejemplo `/.claude/skills/review/`; los archivos sueltos, uno a uno.
+- Las líneas ajenas son las del bloque que no salen de los artefactos deseados ni de los registrados en el state. Si el bloque tiene el hash registrado, no hay ninguna.
 - Los patrones escapan los caracteres especiales de `.gitignore`: `#`, `!`, `*`, `?`, `[`, `\` y el espacio final.
-- `FileOp` gana `WriteBlock { file: BlockFile, before, text }`, con `BlockFile::{Exclude, WorktreeInclude}`: el plan nunca lleva una ruta libre de fuera del proyecto.
+- `Plan` gana `blocks`. Cada bloque nombra su archivo con `BlockFile::{Exclude, WorktreeInclude}`: el plan nunca lleva una ruta de fuera del proyecto.
 
 ## Errors
 
-Códigos nuevos: `fs.block_restored`, `fs.broken_block`, `fs.no_git`, `fs.worktree_unsupported`.
+Códigos nuevos: `fs.block_restored`, `fs.broken_block`, `fs.worktree_unsupported`.
 
 ## Data
 
@@ -44,7 +45,7 @@ Códigos nuevos: `fs.block_restored`, `fs.broken_block`, `fs.no_git`, `fs.worktr
 
 ## Concurrency
 
-El archivo de exclusión es común a los worktrees y el bloqueo del proyecto no los cubre. La comprobación previa a la escritura detecta que otro lo cambió y se repite la lectura una vez antes de fallar con `plan.changed`.
+El archivo de exclusión es común a los worktrees y el bloqueo del proyecto no los cubre. `info/hydor.lock` lo protege mientras se lee, se cambia el bloque y se escribe, así que dos `sync` a la vez no se pisan.
 
 ## Dependencies
 
@@ -54,7 +55,8 @@ Ninguna nueva.
 
 | Trust boundary | Threat | Mitigation |
 | --- | --- | --- |
-| Repositorio → máquina | `.git` como archivo que apunta a otra carpeta | El archivo de exclusión solo se acepta si su carpeta contiene `HEAD` y `objects`; no se sigue un symlink |
+| Repositorio → máquina | `.git` como archivo que apunta a otra carpeta o a otra máquina | Solo se acepta una carpeta con `HEAD` y `objects`; no se sigue un symlink ni una ruta de red |
+| Repositorio → archivo de exclusión | Nombres de carpeta con caracteres de patrón o saltos de línea | Se escapan; lo que no cabe en una línea se sustituye por `*` |
 
 ## Observability
 
@@ -66,12 +68,16 @@ N/A.
 
 ## Decisions
 
+- Los bloques forman una parte propia del plan, `blocks`, y no son operaciones de un recurso: ninguno los pide ni se aprueban.
+- Sin git no se avisa: no hay nada que ocultar, y el aviso saldría en cada orden.
+- `plan` en un worktree nuevo solo muestra que falta su bloque. Con hooks o servidores, también pide sus aprobaciones, que son por carpeta.
+- EXP-1 sigue sin ejecutar, porque gasta uso del plan del usuario. Se implementa el diseño publicado y se deja en un solo módulo lo que cambiaría.
 - No se ejecuta git para localizar el repositorio: `sync` funciona sin git instalado y no paga un proceso.
 - Se ignora por recurso y no con un solo `/.claude/`: el equipo puede tener sus propias skills commiteadas al lado.
 
 ## Risks
 
-- EXP-1 no confirma el diseño → `.claude/.gitignore` con el mismo `managed_block`; cambia `git_layout`, no lo demás.
+- EXP-1 no confirma el diseño → `.claude/.gitignore` con el mismo bloque; cambia `git_layout`, no lo demás.
 
 ## Architecture feedback
 

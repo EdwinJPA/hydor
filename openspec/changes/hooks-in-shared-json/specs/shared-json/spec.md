@@ -14,6 +14,12 @@ Hydor MUST cambiar solo sus entradas y conservar claves, orden, comentarios, san
 - **WHEN** se sincroniza un pack con otro hook en `PostToolUse`
 - **THEN** la única diferencia es la entrada nueva, detrás de la del usuario y con cuatro espacios
 
+#### Scenario: Comentario dentro de lo gestionado
+
+- **GIVEN** un hook de Hydor en el que el usuario escribió un comentario
+- **WHEN** el pack cambia ese hook, o se ejecuta `hydor clean`
+- **THEN** no se cambia ni se quita, y se avisa como de cualquier edición a mano
+
 #### Scenario: Limpiar
 
 - **GIVEN** el proyecto del escenario anterior

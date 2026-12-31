@@ -4,21 +4,21 @@
 
 | Spec / scenario | Level | Test |
 | --- | --- | --- |
-| git-visibility / Ocultar lo generado | e2e | `hydor-cli/tests/git_visibility.rs`: `status_is_clean_after_sync`, `shared_file_stays_visible`, `subfolder_project_is_hidden` |
-| git-visibility / Bloque propio | unit | `hydor-fs/src/managed_block.rs`: `row_b1_appends` … `row_b6_removes`, `round_trip_preserves_file` |
-| git-visibility / Bloque propio | e2e | `hydor-cli/tests/git_visibility.rs`: `user_line_inside_block_survives`, `broken_block_stops_sync` |
-| git-visibility / Worktrees independientes | e2e | `hydor-cli/tests/git_visibility.rs`: `worktrees_keep_their_own_block` |
-| git-visibility / Llevar lo generado | integration | `hydor-cli/tests/git_visibility.rs`: `listed_files_make_a_working_copy`, que copia al worktree lo que lista `.worktreeinclude` y comprueba `plan` |
+| git-visibility / Ocultar lo generado | e2e | `hydor-cli/tests/git_visibility.rs`: `status_is_clean_after_sync`, `a_shared_list_is_not_hidden`, `subfolder_project_is_hidden`, `a_submodule_uses_its_own_repository` |
+| git-visibility / Bloque propio | unit | `hydor-core/src/blocks.rs`: `row_b1_appends` … `row_b6_removes`, `removing_keeps_what_the_user_added` |
+| git-visibility / Bloque propio | e2e | `hydor-cli/tests/git_visibility.rs`: `user_line_inside_block_survives`, `broken_block_stops_sync`, `both_files_go_back_to_what_they_were` |
+| git-visibility / Worktrees independientes | e2e | `hydor-cli/tests/git_visibility.rs`: `a_new_worktree_works_as_it_is`, `many_worktrees_share_the_file` |
+| git-visibility / Llevar lo generado | integration | `hydor-cli/tests/git_visibility.rs`: `a_new_worktree_works_as_it_is`, que copia al worktree lo que git ignora y lista `.worktreeinclude`, y comprueba `plan` |
 | git-visibility / Sin git | e2e | `hydor-cli/tests/git_visibility.rs`: `works_without_git` |
 
 ## NFRs
 
 | NFR | Measurement | Threshold |
 | --- | --- | --- |
-| NFR-3 | `clean_restores_original_tree` con los dos archivos, existentes y creados | Idéntico |
-| NFR-4 | `foreign_content_survives` gana líneas ajenas dentro y fuera del bloque | 0 líneas perdidas |
-| NFR-5 | `recovers_from_every_checkpoint` con bloques | 100 % |
-| NFR-7 | `rejects_fake_git_dir` | 0 escrituras fuera |
+| NFR-3 | `both_files_go_back_to_what_they_were`, existentes y creados | Idéntico |
+| NFR-4 | `user_line_inside_block_survives` y las filas B4 y B6 | 0 líneas perdidas |
+| NFR-5 | `recovers_from_every_checkpoint` y `recovers_from_two_deaths`, en un repositorio | 100 % |
+| NFR-7 | `rejects_fake_git_dir`, `a_linked_folder_is_not_used` y `links_are_not_followed` | 0 escrituras fuera |
 
 ## Contract tests
 
@@ -38,7 +38,7 @@ N/A.
 
 ## Doubles and fixtures
 
-`TestRepo`, de `git-sources-and-lock`, con worktrees y submódulos.
+Repositorios reales en carpetas temporales, con worktrees y submódulos.
 
 ## Acceptance
 
