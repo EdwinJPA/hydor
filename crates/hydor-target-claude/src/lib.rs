@@ -314,7 +314,7 @@ mod testing {
     }
 
     pub(crate) fn model(files: &[(&str, &str)]) -> Ir {
-        assemble(vec![pack(files)]).unwrap().value
+        assemble(vec![pack(files)], None).unwrap().value.ir
     }
 
     /// Path and text of a resource that grants nothing.

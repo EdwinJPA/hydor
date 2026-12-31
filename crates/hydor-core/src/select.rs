@@ -6,6 +6,7 @@ use crate::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings, Locati
 use crate::id::{Name, ResourceId, ResourceKind};
 use crate::ir::{Agent, Ir, Meta, RawRef};
 use crate::pack::ParsedPack;
+use crate::profile::Profile;
 use crate::validate::{check_hook, check_server};
 
 /// A reference names nothing that exists.
@@ -17,20 +18,41 @@ pub const WRONG_REF_KIND: Code = Code::new("validate.wrong_ref_kind");
 /// Two resources of the same kind have the same name.
 pub const DUPLICATE_NAME: Code = Code::new("validate.duplicate_name");
 
+/// An agent uses something that the profile leaves out.
+pub const EXCLUDED_REF: Code = Code::new("validate.excluded_ref");
+/// A pattern of the profile matches nothing.
+pub const UNMATCHED_PATTERN: Code = Code::new("validate.unmatched_pattern");
+
 /// Every code of this module.
 pub const CODES: &[Code] = &[
     UNRESOLVED_REF,
     AMBIGUOUS_REF,
     WRONG_REF_KIND,
     DUPLICATE_NAME,
+    EXCLUDED_REF,
+    UNMATCHED_PATTERN,
 ];
 
-/// Joins the packs into a model sorted by identifier.
+/// Resources of every pack after applying a profile.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Selection {
+    /// What the profile includes.
+    pub ir: Ir,
+    /// What it leaves out, with its description.
+    pub excluded: BTreeMap<ResourceId, Option<String>>,
+}
+
+/// Joins the packs into a model sorted by identifier, with what a profile includes.
 ///
 /// # Errors
 ///
-/// Returns every reference that cannot be resolved and every repeated name.
-pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics> {
+/// Returns every reference that cannot be resolved, every repeated name and every pattern that
+/// matches nothing.
+pub fn assemble(
+    packs: Vec<ParsedPack>,
+    profile: Option<&Profile>,
+) -> Result<Checked<Selection>, Diagnostics> {
+    let stays = |id: &ResourceId| profile.is_none_or(|profile| profile.includes(id));
     let mut findings = Findings::default();
     let mut ir = Ir::default();
     let mut agents = Vec::new();
@@ -53,12 +75,20 @@ pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics> {
         let mut own = Findings::default();
         let mut resolve = |references: &[RawRef], kind, known| {
             let found = references.iter();
-            let found = found.filter_map(|raw| own.keep(find(raw, &agent.meta.id, kind, known)));
+            let found = found.filter_map(|raw| {
+                let found = own.keep(find(raw, &agent.meta.id, kind, known))?;
+                if let Some(profile) = profile.filter(|_| !stays(&found)) {
+                    own.push(excluded_ref(raw, &agent.meta.id, &found, profile));
+                }
+                Some(found)
+            });
             found.collect::<Vec<ResourceId>>()
         };
         let agent_skills = resolve(&agent.skills, ResourceKind::Skill, &skills);
         let agent_servers = resolve(&agent.mcp_servers, ResourceKind::McpServer, &servers);
-        findings.absorb_for(own, &agent.meta.id);
+        if stays(&agent.meta.id) {
+            findings.absorb_for(own, &agent.meta.id);
+        }
         Agent {
             meta: agent.meta,
             prompt: agent.prompt,
@@ -74,6 +104,10 @@ pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics> {
     ir.commands.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
     ir.hooks.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
     ir.mcp_servers.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
+    let excluded = match profile {
+        Some(profile) => apply(profile, &mut ir, &mut findings),
+        None => BTreeMap::new(),
+    };
     reject_duplicates(&ir, &mut findings);
     for hook in &ir.hooks {
         let mut own = Findings::default();
@@ -85,7 +119,46 @@ pub fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics> {
         check_server(server, &mut own);
         findings.absorb_for(own, &server.meta.id);
     }
-    findings.into_result(Some(ir))
+    findings.into_result(Some(Selection { ir, excluded }))
+}
+
+/// Leaves only what a profile includes and returns the rest.
+fn apply(
+    profile: &Profile,
+    ir: &mut Ir,
+    findings: &mut Findings,
+) -> BTreeMap<ResourceId, Option<String>> {
+    for pattern in profile.unmatched(ir.metas().map(|meta| &meta.id)) {
+        findings.push(
+            Diagnostic::error(
+                UNMATCHED_PATTERN,
+                format!("`{}` no coincide con ningún recurso", pattern.text),
+                "corrígelo o quítalo; sin perfil, `hydor status` muestra los que hay",
+            )
+            .at(pattern.location.clone()),
+        );
+    }
+    let stays = |meta: &Meta| profile.includes(&meta.id);
+    let excluded = ir.metas().filter(|meta| !stays(meta));
+    let excluded = excluded.map(|meta| (meta.id.clone(), meta.description.clone()));
+    let excluded = excluded.collect();
+    ir.rules.retain(|rule| stays(&rule.meta));
+    ir.skills.retain(|skill| stays(&skill.meta));
+    ir.agents.retain(|agent| stays(&agent.meta));
+    ir.commands.retain(|command| stays(&command.meta));
+    ir.hooks.retain(|hook| stays(&hook.meta));
+    ir.mcp_servers.retain(|server| stays(&server.meta));
+    excluded
+}
+
+fn excluded_ref(raw: &RawRef, from: &ResourceId, id: &ResourceId, profile: &Profile) -> Diagnostic {
+    let name = &profile.name;
+    Diagnostic::error(
+        EXCLUDED_REF,
+        format!("`{from}` usa `{id}`, que el perfil `{name}` no incluye"),
+        format!("inclúyelo en `[profiles.{name}]`, o quítalo del agent"),
+    )
+    .at(raw.location.clone())
 }
 
 /// Finds the resource that a reference names, among all the ones of its kind.
@@ -192,6 +265,81 @@ mod tests {
     use super::*;
     use crate::id::RelPath;
     use crate::pack::{PackTree, parse_pack};
+    use crate::profile::Pattern;
+
+    fn assemble(packs: Vec<ParsedPack>) -> Result<Checked<Ir>, Diagnostics> {
+        super::assemble(packs, None).map(|checked| Checked {
+            value: checked.value.ir,
+            notes: checked.notes,
+        })
+    }
+
+    fn profile(include: &[&str], exclude: &[&str]) -> Profile {
+        let read = |patterns: &[&str]| {
+            let patterns = patterns.iter();
+            let patterns = patterns.map(|text| Pattern::parse(text, Location::start("hydor.toml")));
+            patterns.map(Option::unwrap).collect()
+        };
+        Profile {
+            name: "backend".to_owned(),
+            include: read(include),
+            exclude: read(exclude),
+        }
+    }
+
+    #[test]
+    fn a_profile_chooses_resources() {
+        let packs = vec![
+            pack("h", &[REVIEW, ("rules/a.md", ""), ("rules/b.md", "")]),
+            pack("c", &[REVIEW]),
+        ];
+        let profile = profile(&["h:*", "c:*"], &["h:rule/b", "c:skill/review"]);
+        let selection = super::assemble(packs, Some(&profile)).unwrap().value;
+        let ids: Vec<String> = selection
+            .ir
+            .metas()
+            .map(|meta| meta.id.to_string())
+            .collect();
+        assert_eq!(ids, ["h:rule/a", "h:skill/review"]);
+        let excluded: Vec<String> = selection.excluded.keys().map(ToString::to_string).collect();
+        assert_eq!(excluded, ["c:skill/review", "h:rule/b"]);
+        assert_eq!(
+            selection.excluded.values().next().unwrap().as_deref(),
+            Some("x")
+        );
+    }
+
+    #[test]
+    fn reports_unmatched_pattern() {
+        let profile = profile(&[], &["h:skill/revew"]);
+        let errors = super::assemble(vec![pack("h", &[REVIEW])], Some(&profile));
+        let errors = errors.unwrap_err().into_vec();
+        assert_eq!((errors.len(), errors[0].code), (1, UNMATCHED_PATTERN));
+        assert_eq!(errors[0].location.as_ref().unwrap().file, "hydor.toml");
+    }
+
+    #[test]
+    fn excluded_reference_does_not_move() {
+        let packs = || {
+            vec![
+                pack("h", &[REVIEW, agent("skills: [review]\n")]),
+                pack("c", &[REVIEW]),
+            ]
+        };
+        let without = profile(&[], &["h:skill/review"]);
+        let errors = super::assemble(packs(), Some(&without))
+            .unwrap_err()
+            .into_vec();
+        assert_eq!((errors.len(), errors[0].code), (1, EXCLUDED_REF));
+        let error = &errors[0];
+        assert!(error.message.contains("h:skill/review") && error.message.contains("backend"));
+        assert_eq!(error.location.as_ref().unwrap().line, 3);
+        let other = profile(&[], &["c:skill/review"]);
+        let ir = super::assemble(packs(), Some(&other)).unwrap().value.ir;
+        assert_eq!(ir.agents[0].skills[0].to_string(), "h:skill/review");
+        let nobody = profile(&["c:*"], &[]);
+        assert!(super::assemble(packs(), Some(&nobody)).is_ok());
+    }
 
     /// Files of a pack as `(path, frontmatter)`.
     fn pack(name: &str, files: &[(&str, &str)]) -> ParsedPack {

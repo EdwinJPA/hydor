@@ -78,7 +78,7 @@ fn second_target_needs_no_core_change() {
     let pack = parse_pack(&Name::parse("p").unwrap(), &tree.unwrap())
         .unwrap()
         .value;
-    let ir = assemble(vec![pack]).unwrap().value;
+    let ir = assemble(vec![pack], None).unwrap().value.ir;
 
     let desired = Notes.render(&ir, &manifest.options[&ID]).unwrap().value;
     let plan = reconcile(

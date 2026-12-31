@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::diagnostic::{Code, Diagnostic, Diagnostics, Findings};
 use crate::document::{Codes, Entry, Fields, Node, NodeValue, SourceText, check_schema_version};
+use crate::git::CommitId;
 use crate::id::{ContentHash, Name};
 
 /// The lock cannot be read.
@@ -34,6 +35,8 @@ pub struct Lock {
 pub struct LockedPack {
     /// Where it comes from, such as `path+../schemas`.
     pub source: String,
+    /// Exact version, if it comes from a repository.
+    pub commit: Option<CommitId>,
     /// Hash of its normalized content.
     pub hash: ContentHash,
 }
@@ -84,9 +87,12 @@ impl Lock {
         for (name, pack) in &self.packs {
             let source = toml::Value::from(pack.source.as_str());
             text.push_str(&format!(
-                "\n[[pack]]\nname   = \"{name}\"\nsource = {source}\nhash   = \"{}\"\n",
-                pack.hash
+                "\n[[pack]]\nname   = \"{name}\"\nsource = {source}\n"
             ));
+            if let Some(commit) = &pack.commit {
+                text.push_str(&format!("commit = \"{commit}\"\n"));
+            }
+            text.push_str(&format!("hash   = \"{}\"\n", pack.hash));
         }
         text
     }
@@ -105,7 +111,7 @@ fn read_pack(node: &Node, findings: &mut Findings) -> Result<(Name, LockedPack),
     let NodeValue::Table(entries) = &node.value else {
         return Err(invalid(node, "cada pack tiene que ser una tabla"));
     };
-    let known = ["name", "source", "hash"];
+    let known = ["name", "source", "commit", "hash"];
     let fields = Fields::new(entries, node.location.clone(), &known, &FORMAT, findings);
     let get = |key: &str| {
         let entry: &Entry = fields.get(key).ok_or_else(|| fields.missing(key))?;
@@ -116,8 +122,20 @@ fn read_pack(node: &Node, findings: &mut Findings) -> Result<(Name, LockedPack),
     let (hash, hash_node) = get("hash")?;
     let name = Name::parse(name).map_err(|_| invalid(name_node, "el nombre no es válido"))?;
     let hash = ContentHash::parse(hash).map_err(|_| invalid(hash_node, "el hash no es válido"))?;
+    let commit = match fields.get("commit") {
+        Some(entry) => {
+            let commit = CommitId::parse(entry.text(&FORMAT)?);
+            Some(commit.map_err(|_| invalid(&entry.node, "el commit no es válido"))?)
+        }
+        None => None,
+    };
     let source = source.to_owned();
-    Ok((name, LockedPack { source, hash }))
+    let pack = LockedPack {
+        source,
+        commit,
+        hash,
+    };
+    Ok((name, pack))
 }
 
 #[cfg(test)]
@@ -134,6 +152,7 @@ mod tests {
     fn lock(source: &str) -> Lock {
         let pack = |source: &str| LockedPack {
             source: source.to_owned(),
+            commit: None,
             hash: ContentHash::of(b"x"),
         };
         Lock {

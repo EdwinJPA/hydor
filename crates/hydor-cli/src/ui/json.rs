@@ -3,7 +3,7 @@
 use std::io;
 
 use hydor_core::diagnostic::{Diagnostic, Severity};
-use hydor_core::id::is_invisible;
+use hydor_core::id::{ResourceId, is_invisible};
 use hydor_core::json::JsonEdit;
 use hydor_core::reconcile::{
     Action, Blocker, Change, Destination, FileOp, KeptReason, Plan, TargetPlan,
@@ -15,8 +15,9 @@ use serde::Serialize;
 use crate::app::Outcome;
 use crate::app::plan::{self, Replaced};
 use crate::app::project::Project;
-use crate::app::status::{Situation, situation};
+use crate::app::status::{self, Situation, situation};
 use crate::app::sync::Report;
+use crate::app::update;
 use crate::ui::diff::as_text;
 
 #[derive(Serialize)]
@@ -384,35 +385,74 @@ pub(crate) fn sync(report: &Report) -> SyncView {
     }
 }
 
+#[derive(Serialize)]
+pub(crate) struct UpdateView {
+    lock_changed: bool,
+    packs: Vec<UpdatedView>,
+}
+
+#[derive(Serialize)]
+struct UpdatedView {
+    name: String,
+    source: String,
+    commit_before: Option<String>,
+    commit_after: Option<String>,
+    has_changes: bool,
+}
+
+/// Result of `hydor update`.
+pub(crate) fn update(report: &update::Report) -> UpdateView {
+    let packs = report.packs.iter().map(|pack| UpdatedView {
+        name: pack.name.to_string(),
+        source: pack.source.clone(),
+        commit_before: pack.before.as_ref().map(ToString::to_string),
+        commit_after: pack.after.as_ref().map(ToString::to_string),
+        has_changes: pack.has_changes,
+    });
+    UpdateView {
+        lock_changed: report.lock_changed,
+        packs: packs.collect(),
+    }
+}
+
+/// Status of a resource that the profile leaves out.
+const NOT_INCLUDED: &str = "not_included";
+
 /// Result of `hydor status`.
-pub(crate) fn status(project: &Project) -> StatusView {
+pub(crate) fn status(report: &status::Report) -> StatusView {
+    let project = &report.project;
     let packs = project.packs.iter().map(|(name, pack)| PackView {
         name: name.to_string(),
         source: pack.source.clone(),
         version: pack.info.version.clone(),
         kind: pack.info.kind.clone(),
         description: pack.info.description.clone(),
-        commit: None,
-        update_available: None,
+        commit: pack.commit.as_ref().map(ToString::to_string),
+        update_available: report.updates.get(name).map(ToString::to_string),
     });
-    let resources = project.resources.iter();
-    let resources = resources.map(|(id, description)| ResourceView {
+    let view = |id: &ResourceId, description: &Option<String>, status| ResourceView {
         id: id.to_string(),
         kind: id.kind.as_str(),
         name: id.name.to_string(),
         pack: id.pack.to_string(),
         description: description.clone(),
-        included: true,
-        status: match situation(project, id) {
+        included: status != NOT_INCLUDED,
+        status,
+    };
+    let resources = project.resources.iter().map(|(id, description)| {
+        let status = match situation(project, id) {
             Situation::Applied => "applied",
             Situation::Pending => "pending",
             Situation::Drift => "drift",
             Situation::Conflict => "conflict",
-        },
+        };
+        view(id, description, status)
     });
+    let excluded = project.excluded.iter();
+    let excluded = excluded.map(|(id, description)| view(id, description, NOT_INCLUDED));
     StatusView {
-        profile: None,
+        profile: project.profile.clone(),
         packs: packs.collect(),
-        resources: resources.collect(),
+        resources: resources.chain(excluded).collect(),
     }
 }

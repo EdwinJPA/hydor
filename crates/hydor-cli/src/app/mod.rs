@@ -5,6 +5,7 @@ pub(crate) mod plan;
 pub(crate) mod project;
 pub(crate) mod status;
 pub(crate) mod sync;
+pub(crate) mod update;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,6 +20,12 @@ pub(crate) struct Place {
     pub(crate) root: PathBuf,
     /// Where Hydor keeps data of the user, if there is such a folder.
     pub(crate) data: Option<PathBuf>,
+    /// Where Hydor keeps what it downloads, if there is such a folder.
+    pub(crate) cache: Option<PathBuf>,
+    /// Whether git can ask the user for a password.
+    pub(crate) has_person: bool,
+    /// Profile to use instead of the one of the manifest.
+    pub(crate) profile: Option<String>,
 }
 
 /// Result of a command.

@@ -278,6 +278,29 @@ mod tests {
     }
 
     #[test]
+    fn a_file_a_key_and_an_entry_never_have_the_same_hash() {
+        let whole = state(&[file("a", "x", "1")]);
+        let approved = |content| {
+            let mut artifact = whole.artifacts()[0].clone();
+            artifact.content = content;
+            let state = DesiredState::new("loose", vec![artifact], whole.grants().clone());
+            Approvals::of(&state.unwrap())
+        };
+        let pointer = JsonPointer::default;
+        let key = approved(Content::JsonKey {
+            pointer: pointer(),
+            value: 1.into(),
+        });
+        let entry = approved(Content::JsonEntry {
+            array: pointer(),
+            value: 1.into(),
+        });
+        assert_ne!(key, entry);
+        assert_ne!(key, Approvals::of(&whole));
+        assert_ne!(entry, Approvals::of(&whole));
+    }
+
+    #[test]
     fn an_approval_belongs_to_one_resource() {
         let approved = Approvals::of(&state(&[file("a", "x", "uno")]));
         let expected = [("p:skill/b".to_owned(), TrustReason::New)];

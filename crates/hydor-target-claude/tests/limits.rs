@@ -25,7 +25,7 @@ fn a_huge_command_is_read_once() {
         let files = files.map(|(path, text)| (RelPath::parse(path).unwrap(), text.into()));
         let tree = PackTree::new("p", files).unwrap();
         let pack = parse_pack(&Name::parse("p").unwrap(), &tree).unwrap().value;
-        let ir = assemble(vec![pack]).unwrap().value;
+        let ir = assemble(vec![pack], None).unwrap().value.ir;
         let start = Instant::now();
         let _ = ClaudeTarget.render(&ir, &TargetOptions::new());
         assert!(

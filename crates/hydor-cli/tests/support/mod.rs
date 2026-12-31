@@ -17,6 +17,12 @@ pub const PACK: &str = "schema_version = 1\n[pack]\nname = \"p\"\n";
 pub const MANIFEST: &str = "schema_version = 1\n[project]\ntargets = [\"claude\"]\n[sources]\np = { path = \"../pack\" }\n";
 pub const SKILL: &str = "---\ndescription: Revisa\n---\nPasos\n";
 
+/// Keeps the configuration of git of the user out of the tests.
+const NO_GIT_CONFIG: [(&str, &str); 2] = [
+    ("GIT_CONFIG_GLOBAL", "hydor-tests-no-config"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
 /// What a run of the binary produced.
 pub struct Run {
     pub code: i32,
@@ -67,6 +73,36 @@ impl Sandbox {
         let path = self.path(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// Turns a folder into a repository with one commit, tagged `v1`, and returns its address.
+    pub fn repository(&self, folder: &str) -> String {
+        self.git(folder, &["init", "--quiet", "--initial-branch=main"]);
+        self.commit(folder);
+        self.git(folder, &["tag", "v1"]);
+        let path = self.path(folder).to_str().unwrap().replace('\\', "/");
+        format!("file:///{}", path.trim_start_matches('/'))
+    }
+
+    /// Commits everything in a repository and returns the commit.
+    pub fn commit(&self, folder: &str) -> String {
+        self.git(folder, &["add", "--all"]);
+        self.git(folder, &["commit", "--quiet", "--message", "x"]);
+        self.git(folder, &["rev-parse", "HEAD"])
+    }
+
+    pub fn git(&self, folder: &str, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(self.path(folder))
+            .envs(NO_GIT_CONFIG)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "git {args:?}: {error}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     /// Text of a file of the project.
@@ -128,6 +164,8 @@ pub fn run_with_env(folder: &Path, args: &[&str], data: &Path, env: &[(&str, &st
         .args(args)
         .current_dir(folder)
         .env("HYDOR_DATA_DIR", data)
+        .env("HYDOR_CACHE_DIR", data.join("cache"))
+        .envs(NO_GIT_CONFIG)
         .envs(env.iter().copied())
         .env_remove("NO_COLOR")
         .output()

@@ -399,7 +399,7 @@ pub enum BlockerReason {
     /// It is not the JSON that Hydor expects.
     InvalidJson(InvalidJson),
     /// The entry of Hydor is missing, and one of these could be it.
-    EntryMissing(Vec<Value>),
+    EntryMissing(String),
 }
 
 /// Compares what a target wants with what Hydor registered and what the disk holds.
@@ -520,6 +520,8 @@ struct Array<'a> {
     /// Decision, or why nothing can be done.
     decision: Result<Decision<'a>, BlockerReason>,
     records: Vec<&'a JsonRecord>,
+    /// Entries that are not of Hydor, for people. Empty if nobody has to know.
+    others: String,
 }
 
 /// Something registered that nobody wants, and what deletes it.
@@ -575,8 +577,20 @@ impl<'a> Draft<'a> {
             });
             let wanted: Vec<Wanted<'_>> = wanted.collect();
             let (before, entries) = self.entries(&destination);
+            let decision = entries.map(|entries| decide(&wanted, &records, entries));
+            let others = decision.as_ref().map(|decision| {
+                let missing = |fate: &entries::Fate| *fate == entries::Fate::Missing;
+                let is_missing = decision.wanted.iter().any(|(fate, _)| missing(fate))
+                    || decision.released.iter().any(|(_, index)| index.is_none());
+                if is_missing {
+                    shown(&decision.unowned)
+                } else {
+                    String::new()
+                }
+            });
             Array {
-                decision: entries.map(|entries| decide(&wanted, &records, entries)),
+                others: others.unwrap_or_default(),
+                decision,
                 destination,
                 before,
                 artifacts,
@@ -766,7 +780,7 @@ impl<'a> Draft<'a> {
                 Some(_) => released(record, Fate::Keep(KeptReason::Adopted), None),
                 None if decision.unowned.is_empty() => released(record, Fate::Gone, None),
                 None if lifts_all => {
-                    let note = missing_note(&record.resource, &array.destination, decision);
+                    let note = missing_note(&record.resource, array);
                     self.plan.notes.push(note);
                     released(record, Fate::Gone, None)
                 }
@@ -822,10 +836,7 @@ impl<'a> Draft<'a> {
     ) {
         let missing = arrays.iter().filter(|_| reason == KeptReason::Missing);
         for array in missing.filter(|array| destinations.contains(&array.destination)) {
-            if let Ok(decision) = &array.decision {
-                let note = missing_note(resource, &array.destination, decision);
-                self.plan.notes.push(note);
-            }
+            self.plan.notes.push(missing_note(resource, array));
         }
         let mode = self.current.mode;
         let note = kept_note(resource, reason, &destinations, mode);
@@ -906,8 +917,7 @@ impl<'a> Draft<'a> {
                     (Some(JsonEdit::Remove { index, old }), Origin::Adopted)
                 }
                 entries::Fate::Missing => {
-                    let others = decision.unowned.iter().copied().cloned().collect();
-                    let reason = BlockerReason::EntryMissing(others);
+                    let reason = BlockerReason::EntryMissing(array.others.clone());
                     self.block(&artifact.resource, &array.destination, reason);
                     continue;
                 }
@@ -1086,16 +1096,23 @@ impl<'a> Draft<'a> {
 
 /// Entries that a person could recognize, as JSON.
 fn shown(entries: &[&Value]) -> String {
-    let entries: Vec<String> = entries.iter().map(|entry| format!("`{entry}`")).collect();
-    entries.join(", ")
+    const MOST: usize = 5;
+    const LONGEST: usize = 200;
+    let shown = entries.iter().take(MOST).map(|entry| {
+        let text = entry.to_string();
+        let start: String = text.chars().take(LONGEST).collect();
+        let end = if start.len() < text.len() { "…" } else { "" };
+        format!("`{start}{end}`")
+    });
+    let mut shown: Vec<String> = shown.collect();
+    if entries.len() > MOST {
+        shown.push(format!("y {} más", entries.len() - MOST));
+    }
+    shown.join(", ")
 }
 
-fn missing_note(
-    resource: &ResourceId,
-    destination: &Destination,
-    decision: &Decision<'_>,
-) -> Diagnostic {
-    let others = shown(&decision.unowned);
+fn missing_note(resource: &ResourceId, array: &Array<'_>) -> Diagnostic {
+    let (destination, others) = (&array.destination, &array.others);
     Diagnostic::warning(
         ENTRY_MISSING,
         format!("la entrada de `{resource}` ya no está en `{destination}`, y puede ser una de estas, editada: {others}"),
@@ -1282,8 +1299,7 @@ impl Blocker {
                 ENTRY_MISSING,
                 format!(
                     "la entrada de `{}` ya no está en `{path}`, y puede ser una de estas, editada: {}",
-                    self.resource,
-                    shown(&others.iter().collect::<Vec<_>>())
+                    self.resource, others
                 ),
                 format!(
                     "si no lo es, añádela otra vez con `hydor sync --force={path}`; para conservar tu versión, quita el recurso del pack"
@@ -2178,7 +2194,7 @@ mod tests {
             case.knows_entry("a", "x", "D", Origin::Created)
         };
         let plan = case().plan();
-        let expected = BlockerReason::EntryMissing(vec![json!("mío")]);
+        let expected = BlockerReason::EntryMissing("`\"mío\"`".to_owned());
         assert_eq!(blocked_by(&plan), expected);
         let found = plan.blockers[0].diagnostic();
         assert_eq!(found.code, ENTRY_MISSING);
@@ -2190,6 +2206,19 @@ mod tests {
             );
         }
         assert_eq!(case().forces(Some("s.json#/y")).plan().blockers.len(), 1);
+    }
+
+    #[test]
+    fn other_entries_are_shown_in_short() {
+        let long = "x".repeat(10_000);
+        let entries = [long.as_str(), "b", "c", "d", "e", "f", "g"];
+        let case = Case::default().sees_entries(&entries);
+        let plan = case.knows_entry("a", "x", "S", Origin::Created).plan();
+        let message = &plan.notes[0].message;
+        assert!(
+            message.len() < 600 && message.contains("…") && message.contains("y 2 más"),
+            "{message}"
+        );
     }
 
     #[test]

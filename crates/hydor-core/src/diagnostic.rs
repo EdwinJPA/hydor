@@ -184,6 +184,17 @@ pub struct Checked<T> {
 pub struct Findings(Vec<Diagnostic>);
 
 impl Findings {
+    /// Takes the value of a result, or keeps its errors.
+    pub fn keep_all<T>(&mut self, result: Result<T, Diagnostics>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(errors) => {
+                self.0.extend(errors.0);
+                None
+            }
+        }
+    }
+
     /// Keeps the text that any of them points to from being shown.
     pub(crate) fn hide_sources(&mut self) {
         self.0

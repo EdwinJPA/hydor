@@ -1,25 +1,29 @@
 //! Everything that a command needs to know about a project, read without changing it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use hydor_core::diagnostic::{Checked, Diagnostic, Diagnostics, Findings, Location};
 use hydor_core::document::SourceText;
+use hydor_core::git::CommitId;
 use hydor_core::id::{Name, RelPath, ResourceId};
 use hydor_core::ir::Ir;
 use hydor_core::lock::{Lock, LockedPack};
 use hydor_core::manifest::{self, Manifest, Source, TargetOptions, parse_manifest};
 use hydor_core::pack::{self, Limits, PackInfo, PackTree, parse_pack};
 use hydor_core::reconcile::{Current, Force, Mode, Plan, TargetPlan, reconcile};
-use hydor_core::select::assemble;
+use hydor_core::select::{Selection, assemble};
 use hydor_core::state::{Recovered, State, TargetState};
 use hydor_core::target::{DesiredState, Target};
 use hydor_core::trust::Approvals;
 use hydor_fs::approvals::ApprovalStore;
 use hydor_fs::observe::{existing_folders, observe, observe_json};
 use hydor_fs::store::{LOCK_FILE, STATE_FILE, read};
+use hydor_source::cache::Cache;
+use hydor_source::git::SystemGit;
 use hydor_source::path::read_path_pack;
+use hydor_source::resolve::GitSource;
 use hydor_target_claude::ClaudeTarget;
 use tracing::info;
 
@@ -39,6 +43,10 @@ pub(crate) struct Project {
     pub(crate) packs: BTreeMap<Name, Pack>,
     /// Description of every resource.
     pub(crate) resources: BTreeMap<ResourceId, Option<String>>,
+    /// Description of every resource that the profile leaves out.
+    pub(crate) excluded: BTreeMap<ResourceId, Option<String>>,
+    /// Profile in use, if there is one.
+    pub(crate) profile: Option<String>,
     /// What Hydor registered, after recovering from an interrupted run.
     pub(crate) state: State,
     /// Temporary files of an interrupted run.
@@ -55,6 +63,7 @@ pub(crate) struct Project {
 #[derive(Debug)]
 pub(crate) struct Pack {
     pub(crate) source: String,
+    pub(crate) commit: Option<CommitId>,
     pub(crate) info: PackInfo,
 }
 
@@ -162,7 +171,10 @@ pub(crate) fn prepare(
 ) -> Result<Checked<Project>, Diagnostics> {
     let root = &place.root;
     let mut findings = Findings::default();
-    let manifest = keep(&mut findings, manifest);
+    let mut manifest = keep(&mut findings, manifest);
+    if let Some(profile) = &place.profile {
+        manifest.use_profile(profile)?;
+    }
     let old_lock = read_lock(root, sources)?;
     let (recovered, has_state) = read_state(root, sources)?;
     let store = approval_store(place)?;
@@ -171,7 +183,13 @@ pub(crate) fn prepare(
     let start = Instant::now();
     let read = keep(
         &mut findings,
-        read_packs(root, &manifest, MAX_PROJECT_BYTES, sources)?,
+        read_packs(
+            place,
+            &manifest,
+            old_lock.as_ref(),
+            MAX_PROJECT_BYTES,
+            sources,
+        )?,
     );
     log(start, "packs");
 
@@ -179,7 +197,10 @@ pub(crate) fn prepare(
     let mut targets = Vec::new();
     for id in &manifest.targets {
         for target in TARGETS.iter().filter(|target| target.id() == *id) {
-            let desired = keep(&mut findings, render(*target, &read.ir, &manifest)?);
+            let desired = keep(
+                &mut findings,
+                render(*target, &read.selection.ir, &manifest)?,
+            );
             let options = (Mode::Sync, force);
             let plan = plan_target(root, *target, &desired, &recovered, options, &approved)?;
             plan.notes
@@ -197,12 +218,14 @@ pub(crate) fn prepare(
         needed.saturating_sub(missing)
     );
 
-    let resources = read.ir.metas();
+    let resources = read.selection.ir.metas();
     let resources = resources.map(|meta| (meta.id.clone(), meta.description.clone()));
     findings.into_result(Some(Project {
         plan,
         packs: read.packs,
         resources: resources.collect(),
+        excluded: read.selection.excluded,
+        profile: manifest.active,
         state: recovered.state,
         temps: recovered.temps,
         has_state,
@@ -232,7 +255,8 @@ fn read_text(root: &Path, file: &str) -> Result<Option<SourceText>, Diagnostic> 
     }))
 }
 
-fn read_lock(root: &Path, sources: &mut Sources) -> Result<Option<Lock>, Diagnostics> {
+/// Reads `hydor.lock`, if it exists.
+pub(crate) fn read_lock(root: &Path, sources: &mut Sources) -> Result<Option<Lock>, Diagnostics> {
     let Some(source) = read_text(root, LOCK_FILE)? else {
         return Ok(None);
     };
@@ -261,14 +285,15 @@ fn read_state(root: &Path, sources: &mut Sources) -> Result<(Recovered, bool), D
 }
 
 struct ReadPacks {
-    ir: Ir,
+    selection: Selection,
     packs: BTreeMap<Name, Pack>,
     lock: Lock,
 }
 
 fn read_packs(
-    root: &Path,
+    place: &Place,
     manifest: &Manifest,
+    old_lock: Option<&Lock>,
     max_bytes: u64,
     sources: &mut Sources,
 ) -> Result<Checked<ReadPacks>, Diagnostics> {
@@ -277,10 +302,10 @@ fn read_packs(
     let mut packs = BTreeMap::new();
     let mut lock = Lock::default();
     for (name, source) in &manifest.sources {
-        let Source::Path { path, location } = source;
-        let label = format!("path+{path}");
-        match read_source(root, name, source) {
-            Ok(tree) => {
+        let locked = old_lock.and_then(|lock| lock.packs.get(name));
+        let locked = locked.filter(|locked| locked.source == source.label());
+        match read_source(place, name, source, locked) {
+            Ok((tree, locked)) => {
                 let size: u64 = sources.packs.iter().map(PackTree::size).sum();
                 if size + tree.size() > max_bytes {
                     findings.push(
@@ -289,23 +314,20 @@ fn read_packs(
                             "los packs del proyecto ocupan más de 200 MiB en total",
                             "quita fuentes o saca de los packs lo que no sea un recurso",
                         )
-                        .at(location.clone()),
+                        .at(source.location().clone()),
                     );
                     break;
                 }
                 if let Some(pack) = findings.absorb(parse_pack(name, &tree)) {
                     let info = pack.info.clone();
                     let entry = Pack {
-                        source: label.clone(),
+                        source: locked.source.clone(),
+                        commit: locked.commit.clone(),
                         info,
                     };
                     packs.insert(name.clone(), entry);
                     parsed.push(pack);
                 }
-                let locked = LockedPack {
-                    source: label,
-                    hash: tree.hash(),
-                };
                 lock.packs.insert(name.clone(), locked);
                 sources.packs.push(tree);
             }
@@ -314,22 +336,107 @@ fn read_packs(
             }
         }
     }
-    let ir = findings.absorb(assemble(parsed));
-    findings.into_result(ir.map(|ir| ReadPacks { ir, packs, lock }))
+    let selection = findings.absorb(assemble(parsed, manifest.profile()));
+    findings.into_result(selection.map(|selection| ReadPacks {
+        selection,
+        packs,
+        lock,
+    }))
 }
 
-fn read_source(root: &Path, name: &Name, source: &Source) -> Result<PackTree, Diagnostics> {
-    let Source::Path { path, location } = source;
-    let folder = root.join(path);
+/// Reads the pack of a source: a repository, in the version of the lock if there is one.
+pub(crate) fn read_source(
+    place: &Place,
+    name: &Name,
+    source: &Source,
+    locked: Option<&LockedPack>,
+) -> Result<(PackTree, LockedPack), Diagnostics> {
+    let label = source.label();
+    let path = match source {
+        Source::Path { path, .. } => path,
+        Source::Git {
+            url,
+            reference,
+            subdir,
+            location,
+        } => {
+            let source = GitSource {
+                name,
+                url,
+                reference,
+                subdir: subdir.as_ref(),
+                label: &label,
+                location,
+            };
+            let cache = Cache::new(own_folder(place.cache.as_ref(), "HYDOR_CACHE_DIR")?);
+            return source.resolve(locked, &cache, &git(place));
+        }
+    };
+    let folder = place.root.join(path);
     if !folder.is_dir() {
         let error = Diagnostic::error(
             manifest::PATH_NOT_FOUND,
             format!("la carpeta `{path}` del pack `{name}` no existe"),
             "corrige la ruta; es relativa a `hydor.toml`",
         );
-        return Err(error.at(location.clone()).into());
+        return Err(error.at(source.location().clone()).into());
     }
-    read_path_pack(&folder, path, &Limits::DEFAULT)
+    let tree = read_path_pack(&folder, path, &Limits::DEFAULT)?;
+    let locked = LockedPack {
+        source: label,
+        commit: None,
+        hash: tree.hash(),
+    };
+    Ok((tree, locked))
+}
+
+/// Commit that a source names now, if it is a repository.
+pub(crate) fn latest_commit(
+    place: &Place,
+    name: &Name,
+    source: &Source,
+) -> Result<Option<CommitId>, Diagnostic> {
+    match source {
+        Source::Path { .. } => Ok(None),
+        Source::Git {
+            url,
+            reference,
+            subdir,
+            location,
+        } => {
+            let source = GitSource {
+                name,
+                url,
+                reference,
+                subdir: subdir.as_ref(),
+                label: "",
+                location,
+            };
+            source.latest(&git(place)).map(Some)
+        }
+    }
+}
+
+/// `git` of the system. It only asks for passwords if there is somebody to answer.
+fn git(place: &Place) -> SystemGit {
+    let git = SystemGit::default();
+    if place.has_person {
+        git
+    } else {
+        git.with_variable("GIT_TERMINAL_PROMPT", "0")
+    }
+}
+
+/// Folder of the user for Hydor, which can be chosen with a variable.
+fn own_folder<'a>(folder: Option<&'a PathBuf>, variable: &str) -> Result<&'a Path, Diagnostic> {
+    let folder = folder.filter(|folder| folder.is_absolute());
+    folder.map(PathBuf::as_path).ok_or_else(|| {
+        Diagnostic::error(
+            INVALID_DATA_FOLDER,
+            "no se sabe en qué carpeta tuya guardar los datos de Hydor",
+            format!("pon en `{variable}` la ruta completa de una carpeta tuya"),
+        )
+    })
 }
 
 fn render(
@@ -344,14 +451,7 @@ fn render(
 
 /// Finds the approvals of the user for a project.
 fn approval_store(place: &Place) -> Result<ApprovalStore, Diagnostic> {
-    let folder = place.data.as_ref().filter(|folder| folder.is_absolute());
-    let folder = folder.ok_or_else(|| {
-        Diagnostic::error(
-            INVALID_DATA_FOLDER,
-            "no se sabe dónde guardar las aprobaciones",
-            "pon en `HYDOR_DATA_DIR` la ruta completa de una carpeta tuya",
-        )
-    })?;
+    let folder = own_folder(place.data.as_ref(), "HYDOR_DATA_DIR")?;
     ApprovalStore::new(folder, &place.root)
 }
 
@@ -409,7 +509,14 @@ mod tests {
         };
         let known = BTreeSet::from([ClaudeTarget.id()]);
         let manifest = parse_manifest(&source, &known).unwrap().value;
-        let read = |max| read_packs(folder.path(), &manifest, max, &mut Sources::default());
+        let place = Place {
+            root: folder.path().to_owned(),
+            data: None,
+            cache: None,
+            has_person: false,
+            profile: None,
+        };
+        let read = |max| read_packs(&place, &manifest, None, max, &mut Sources::default());
         assert!(read(size).is_ok());
         let Err(errors) = read(size - 1) else {
             unreachable!("it is over the limit")

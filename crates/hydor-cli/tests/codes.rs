@@ -37,6 +37,7 @@ fn code_catalog() {
         trust::CODES,
         validate::CODES,
         hydor_source::path::CODES,
+        hydor_source::resolve::CODES,
         hydor_fs::observe::CODES,
         hydor_fs::store::CODES,
         hydor_target_claude::CODES,

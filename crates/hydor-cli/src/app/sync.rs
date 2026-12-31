@@ -235,6 +235,9 @@ mod tests {
         let place = Place {
             root: root.clone(),
             data: Some(folder.path().join("data")),
+            cache: None,
+            has_person: false,
+            profile: None,
         };
         let options = Options {
             expected_plan: None,

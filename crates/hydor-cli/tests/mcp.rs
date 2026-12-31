@@ -97,6 +97,8 @@ fn teammate_clone_adopts_committed_server() {
     assert_eq!(clone.text(".mcp.json"), committed);
     assert_eq!(codes(&clone, &["clean"]), one(0, "fs.kept_adopted"));
     assert_eq!(clone.text(".mcp.json"), committed);
+    assert_eq!(codes(&clone, &["clean", "--force"]), DONE);
+    assert_eq!(clone.text(".mcp.json"), TEAM);
 }
 
 #[test]

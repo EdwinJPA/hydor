@@ -1,5 +1,6 @@
 //! Results as text.
 
+use hydor_core::git::CommitId;
 use hydor_core::json::JsonEdit;
 use hydor_core::reconcile::{FileOp, Plan, TargetPlan};
 use hydor_core::trust::TrustRequest;
@@ -8,8 +9,9 @@ use super::style::{Color, paint, safe};
 use super::{diff, trust};
 use crate::app::plan;
 use crate::app::project::Project;
-use crate::app::status::{Situation, situation};
+use crate::app::status::{self, Situation, situation};
 use crate::app::sync::Report;
+use crate::app::update;
 
 /// A plan and, if the user asked for it, its differences.
 pub(crate) fn plan(report: &plan::Report, color: bool) -> String {
@@ -100,17 +102,31 @@ pub(crate) fn clean(plan: &Plan, color: bool) -> String {
 }
 
 /// Packs and situation of each resource.
-pub(crate) fn status(project: &Project, color: bool) -> String {
+pub(crate) fn status(report: &status::Report, color: bool) -> String {
+    let project = &report.project;
     let mut text = "Packs\n".to_owned();
     let width = project.packs.keys().map(|name| name.as_str().len()).max();
     let width = width.unwrap_or_default();
     for (name, pack) in &project.packs {
         let version = pack.info.version.as_deref().unwrap_or("sin versión");
-        let line = format!("  {:width$}  {}  {}", name.as_str(), version, pack.source);
+        let commit = pack.commit.as_ref();
+        let commit = commit.map_or_else(String::new, |commit| format!("  {}", commit.short()));
+        let line = format!(
+            "  {:width$}  {version}  {}{commit}",
+            name.as_str(),
+            pack.source
+        );
         text.push_str(&safe(&line));
+        if let Some(update) = report.updates.get(name) {
+            let note = format!("  hay otra versión: {}", update.short());
+            text.push_str(&paint(&note, Color::Yellow, color));
+        }
         text.push('\n');
     }
-    text.push_str("\nRecursos\n");
+    text.push_str(&match &project.profile {
+        Some(profile) => format!("\nRecursos del perfil {profile}\n"),
+        None => "\nRecursos\n".to_owned(),
+    });
     for resource in project.resources.keys() {
         let (label, tone) = match situation(project, resource) {
             Situation::Applied => ("aplicado", Color::Green),
@@ -121,6 +137,44 @@ pub(crate) fn status(project: &Project, color: bool) -> String {
         let label = paint(&format!("{label:12}"), tone, color);
         text.push_str(&format!("  {label}  {resource}\n"));
     }
+    for resource in project.excluded.keys() {
+        text.push_str(&format!("  {:12}  {resource}\n", "no incluido"));
+    }
+    text
+}
+
+/// Versions of the packs before and after.
+pub(crate) fn update(report: &update::Report, color: bool) -> String {
+    let mut text = String::new();
+    let width = report
+        .packs
+        .iter()
+        .map(|pack| pack.name.as_str().len())
+        .max();
+    let width = width.unwrap_or_default();
+    for pack in &report.packs {
+        let short = |commit: &Option<CommitId>| match commit {
+            Some(commit) => commit.short().to_owned(),
+            None => "nuevo".to_owned(),
+        };
+        let change = match (pack.has_changes, &pack.after) {
+            (false, _) => "sin cambios".to_owned(),
+            (true, None) => "contenido nuevo".to_owned(),
+            (true, after) => format!("{} → {}", short(&pack.before), short(after)),
+        };
+        let tone = if pack.has_changes {
+            Color::Yellow
+        } else {
+            Color::Green
+        };
+        let change = paint(&change, tone, color);
+        text.push_str(&format!("  {:width$}  {change}\n", pack.name.as_str()));
+    }
+    text.push_str(if report.lock_changed {
+        "\nhydor.lock actualizado; revisa los cambios con `hydor plan`\n"
+    } else {
+        "\nhydor.lock ya estaba al día\n"
+    });
     text
 }
 

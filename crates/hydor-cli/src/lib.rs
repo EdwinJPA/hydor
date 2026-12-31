@@ -69,9 +69,17 @@ fn run_command(cli: &Cli) -> io::Result<u8> {
         json: cli.json,
         no_color: cli.no_color,
     };
+    let has_person = !cli.json && io::stdin().is_terminal() && io::stderr().is_terminal();
+    let usual = choose_base_strategy().ok();
     let place = &Place {
         root: cli.project.clone(),
-        data: data_folder(),
+        data: own_folder("HYDOR_DATA_DIR", usual.as_ref().map(BaseStrategy::data_dir)),
+        cache: own_folder(
+            "HYDOR_CACHE_DIR",
+            usual.as_ref().map(BaseStrategy::cache_dir),
+        ),
+        has_person,
+        profile: cli.profile.clone(),
     };
     match &cli.command {
         Command::Plan(options) => {
@@ -85,7 +93,6 @@ fn run_command(cli: &Cli) -> io::Result<u8> {
                     ui::trust::ask(request, &mut io::stdin().lock(), &mut io::stderr(), color);
                 answer.unwrap_or(false)
             };
-            let has_person = io::stdin().is_terminal() && io::stderr().is_terminal();
             let outcome = app::sync::run(
                 place,
                 app::sync::Options {
@@ -93,13 +100,17 @@ fn run_command(cli: &Cli) -> io::Result<u8> {
                     force: &options.force(),
                     approve: &options.approve,
                     approve_all: options.yes,
-                    ask: (has_person && !cli.json).then_some(&mut ask),
+                    ask: has_person.then_some(&mut ask),
                 },
             );
             shown.print(&outcome, ui::json::sync, ui::text::sync)
         }
-        Command::Status => {
-            let outcome = app::status::run(place);
+        Command::Update(options) => {
+            let outcome = app::update::run(place, options.pack.as_deref());
+            shown.print(&outcome, ui::json::update, ui::text::update)
+        }
+        Command::Status(options) => {
+            let outcome = app::status::run(place, options.check_updates);
             shown.print(&outcome, ui::json::status, ui::text::status)
         }
         Command::Clean(options) => {
@@ -109,13 +120,11 @@ fn run_command(cli: &Cli) -> io::Result<u8> {
     }
 }
 
-/// Folder where Hydor keeps data of the user.
-fn data_folder() -> Option<PathBuf> {
-    let own = env::var_os("HYDOR_DATA_DIR").filter(|value| !value.is_empty());
-    own.map(PathBuf::from).or_else(|| {
-        let folders = choose_base_strategy().ok()?;
-        Some(folders.data_dir().join("hydor"))
-    })
+/// Folder of the user for Hydor: the one of a variable, or the usual one of the system.
+fn own_folder(variable: &str, usual: Option<PathBuf>) -> Option<PathBuf> {
+    let own = env::var_os(variable).filter(|value| !value.is_empty());
+    own.map(PathBuf::from)
+        .or_else(|| usual.map(|usual| usual.join("hydor")))
 }
 
 fn start_log(verbose: u8) {

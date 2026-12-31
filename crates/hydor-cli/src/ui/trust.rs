@@ -38,11 +38,19 @@ const WIDTH: usize = 70;
 /// Most spaces in a row that are shown as they are.
 const MAX_SPACES: usize = 8;
 
+/// Most empty lines in a row that are shown.
+const MAX_EMPTY: usize = 2;
+
 /// Text where every row of the terminal starts with a bar, so that nothing in it can pass for a line
 /// of Hydor. `┆` continues the line above.
 fn rows(text: &str) -> String {
     let mut rows = String::new();
+    let mut empty = 0;
     for line in text.split('\n') {
+        empty = if line.trim().is_empty() { empty + 1 } else { 0 };
+        if empty > MAX_EMPTY {
+            continue;
+        }
         let mut bar = '│';
         let mut row = String::new();
         let mut width = 0;
@@ -141,6 +149,17 @@ mod tests {
             assert!(!line.trim_start().starts_with("zz"), "{line}");
         }
         assert_eq!(shown.matches('z').count(), 301);
+    }
+
+    #[test]
+    fn empty_lines_cannot_push_the_rest_away() {
+        let (_, shown) = answer("", &format!("rm x{}ls", "\n".repeat(400)));
+        assert!(
+            shown.lines().count() < 10 && shown.contains("│ rm x"),
+            "{shown}"
+        );
+        let (_, shown) = answer("", &format!("rm x{}ls", "\n \t".repeat(400)));
+        assert!(shown.lines().count() < 10, "{shown}");
     }
 
     #[test]

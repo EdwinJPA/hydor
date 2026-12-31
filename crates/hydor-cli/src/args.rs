@@ -34,6 +34,9 @@ pub(crate) struct Cli {
         hide_default_value = true
     )]
     pub(crate) project: PathBuf,
+    /// Usa este perfil en lugar del que dice hydor.toml
+    #[arg(long, global = true, value_name = "NOMBRE")]
+    pub(crate) profile: Option<String>,
     /// Salida para otras herramientas
     #[arg(long, global = true)]
     pub(crate) json: bool,
@@ -63,13 +66,16 @@ pub(crate) enum Command {
     Sync(SyncArgs),
     /// Muestra los packs y cómo está cada recurso
     #[command(help_template = HELP, override_usage = "hydor status [OPCIONES]", next_help_heading = "Opciones")]
-    Status,
+    Status(StatusArgs),
+    /// Busca la versión actual de los packs y cambia solo hydor.lock
+    #[command(help_template = HELP, override_usage = "hydor update [OPCIONES] [PACK]", next_help_heading = "Opciones")]
+    Update(UpdateArgs),
     /// Borra lo que generó Hydor
     #[command(help_template = HELP, override_usage = "hydor clean [OPCIONES]", next_help_heading = "Opciones")]
     Clean(CleanArgs),
 }
 
-const COMMANDS: &[&str] = &["plan", "sync", "status", "clean"];
+const COMMANDS: &[&str] = &["plan", "sync", "status", "update", "clean"];
 
 impl Command {
     /// Name as the user writes it.
@@ -77,7 +83,8 @@ impl Command {
         match self {
             Self::Plan(_) => "plan",
             Self::Sync(_) => "sync",
-            Self::Status => "status",
+            Self::Status(_) => "status",
+            Self::Update(_) => "update",
             Self::Clean(_) => "clean",
         }
     }
@@ -91,6 +98,20 @@ pub(crate) struct PlanArgs {
     /// Muestra las líneas que cambian
     #[arg(long)]
     pub(crate) diff: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct StatusArgs {
+    /// Pregunta a los repositorios si hay versiones nuevas
+    #[arg(long)]
+    pub(crate) check_updates: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct UpdateArgs {
+    /// Pack que se actualiza; sin él, todos
+    #[arg(value_name = "PACK", help_heading = "Argumentos")]
+    pub(crate) pack: Option<String>,
 }
 
 #[derive(Debug, Args)]

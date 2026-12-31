@@ -13,6 +13,7 @@ pub mod json;
 pub mod lock;
 pub mod manifest;
 pub mod pack;
+pub mod profile;
 pub mod reconcile;
 pub mod select;
 pub mod state;

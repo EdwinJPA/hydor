@@ -1,9 +1,13 @@
 //! `hydor status`: packs and situation of each resource.
 
-use hydor_core::id::ResourceId;
+use std::collections::BTreeMap;
+
+use hydor_core::diagnostic::{Diagnostic, Diagnostics, Severity};
+use hydor_core::git::CommitId;
+use hydor_core::id::{Name, ResourceId};
 use hydor_core::reconcile::{BlockerReason, Force, TargetPlan};
 
-use super::project::{Project, Sources, prepare, read_manifest};
+use super::project::{Project, Sources, latest_commit, prepare, read_manifest};
 use super::{Exit, Outcome, Place};
 
 /// Situation of a resource.
@@ -15,17 +19,58 @@ pub(crate) enum Situation {
     Conflict,
 }
 
+/// Situation of a project, and the versions that its packs could have.
+#[derive(Debug)]
+pub(crate) struct Report {
+    pub(crate) project: Project,
+    /// Newer commit of each pack that has one, if the user asked for it.
+    pub(crate) updates: BTreeMap<Name, CommitId>,
+}
+
 /// Reads the situation of the project in a folder.
-pub(crate) fn run(place: &Place) -> Outcome<Project> {
+pub(crate) fn run(place: &Place, check_updates: bool) -> Outcome<Report> {
     let mut sources = Sources::default();
-    let project = read_manifest(&place.root, &mut sources)
-        .and_then(|manifest| prepare(place, manifest, &Force::default(), &mut sources));
-    let mut outcome = match project {
-        Ok(checked) => Outcome::finished(checked.value, checked.notes, Exit::Success),
+    let mut outcome = match read(place, check_updates, &mut sources) {
+        Ok((report, notes)) => {
+            let has_error = notes.iter().any(|note| note.severity == Severity::Error);
+            let exit = if has_error {
+                Exit::Failure
+            } else {
+                Exit::Success
+            };
+            Outcome::finished(report, notes, exit)
+        }
         Err(diagnostics) => Outcome::failed(diagnostics),
     };
     outcome.sources = sources.texts(&outcome.diagnostics);
     outcome
+}
+
+fn read(
+    place: &Place,
+    check_updates: bool,
+    sources: &mut Sources,
+) -> Result<(Report, Vec<Diagnostic>), Diagnostics> {
+    let manifest = read_manifest(&place.root, sources)?;
+    let packs = manifest.value.sources.clone();
+    let project = prepare(place, manifest, &Force::default(), sources)?;
+    let mut notes = project.notes;
+    let project = project.value;
+    let mut updates = BTreeMap::new();
+    for (name, source) in packs.iter().filter(|_| check_updates) {
+        let current = project
+            .packs
+            .get(name)
+            .and_then(|pack| pack.commit.as_ref());
+        match latest_commit(place, name, source) {
+            Ok(Some(latest)) if Some(&latest) != current => {
+                updates.insert(name.clone(), latest);
+            }
+            Ok(_) => {}
+            Err(error) => notes.push(error),
+        }
+    }
+    Ok((Report { project, updates }, notes))
 }
 
 /// Situation of one resource in every target.

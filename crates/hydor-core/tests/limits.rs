@@ -52,6 +52,6 @@ fn a_huge_reference_is_not_compared_with_every_name() {
     let tree = PackTree::new("p", files).unwrap();
     let pack = parse_pack(&Name::parse("p").unwrap(), &tree).unwrap().value;
     let start = Instant::now();
-    assert!(assemble(vec![pack]).is_err());
+    assert!(assemble(vec![pack], None).is_err());
     assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
 }
