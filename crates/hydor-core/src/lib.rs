@@ -5,3 +5,7 @@
 pub mod diagnostic;
 pub mod document;
 pub mod id;
+pub mod ir;
+pub mod manifest;
+pub mod pack;
+pub mod select;
