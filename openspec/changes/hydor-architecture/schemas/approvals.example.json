@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "project": "D:/Repos/app",
+  "approvals": {
+    "harness:hook/format-rust": "sha256:1b9d000000000000000000000000000000000000000000000000000000000000",
+    "harness:mcp/db": "sha256:c3aa000000000000000000000000000000000000000000000000000000000000"
+  }
+}

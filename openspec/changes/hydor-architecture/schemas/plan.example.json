@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "hydor_version": "0.1.0",
+  "command": "plan",
+  "ok": false,
+  "data": {
+    "plan_hash": "sha256:9d41000000000000000000000000000000000000000000000000000000000000",
+    "summary": {
+      "create": 1,
+      "update": 0,
+      "delete": 0,
+      "adopt": 1,
+      "requires_trust": 2,
+      "blocked": 1
+    },
+    "targets": [
+      {
+        "target": "claude",
+        "mode": "loose",
+        "changes": [
+          {
+            "action": "create",
+            "resource": "harness:hook/format-rust",
+            "resource_kind": "hook",
+            "resource_name": "format-rust",
+            "pack": "harness",
+            "description": "Formatea Rust después de editar",
+            "trust": {
+              "reason": "new",
+              "grants": [
+                {
+                  "kind": "runs_command",
+                  "detail": "cargo fmt --all"
+                }
+              ]
+            },
+            "operations": [
+              {
+                "op": "merge_json",
+                "path": ".claude/settings.local.json",
+                "pointer": "/hooks/PostToolUse"
+              }
+            ]
+          },
+          {
+            "action": "adopt",
+            "resource": "harness:mcp/db",
+            "resource_kind": "mcp",
+            "resource_name": "db",
+            "pack": "harness",
+            "description": "Base de datos de solo lectura",
+            "trust": {
+              "reason": "new",
+              "grants": [
+                {
+                  "kind": "runs_command",
+                  "detail": "mi-servidor-mcp --readonly"
+                }
+              ]
+            },
+            "operations": []
+          }
+        ],
+        "blockers": [
+          {
+            "code": "fs.conflict",
+            "resource": "schemas:rule/arquitectura",
+            "path": ".claude/rules/arquitectura.md",
+            "pointer": null
+          }
+        ]
+      }
+    ]
+  },
+  "diagnostics": [
+    {
+      "severity": "error",
+      "code": "fs.conflict",
+      "message": "`.claude/rules/arquitectura.md` ya existe y no lo creó Hydor",
+      "help": "muévelo, bórralo o excluye `schemas:rule/arquitectura` del perfil",
+      "resource": "schemas:rule/arquitectura",
+      "location": null
+    }
+  ]
+}

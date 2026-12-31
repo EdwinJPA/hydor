@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "targets": {
+    "claude": {
+      "files": {
+        ".claude/skills/review/SKILL.md": {
+          "hash": "sha256:4f1e000000000000000000000000000000000000000000000000000000000000",
+          "resource": "harness:skill/review",
+          "origin": "created"
+        }
+      },
+      "json_keys": [
+        {
+          "file": ".mcp.json",
+          "pointer": "/mcpServers/db",
+          "hash": "sha256:a02b000000000000000000000000000000000000000000000000000000000000",
+          "resource": "harness:mcp/db",
+          "origin": "adopted"
+        }
+      ],
+      "json_entries": [
+        {
+          "file": ".claude/settings.local.json",
+          "pointer": "/hooks/PostToolUse",
+          "hash": "sha256:77c0000000000000000000000000000000000000000000000000000000000000",
+          "resource": "harness:hook/format-rust",
+          "origin": "created"
+        }
+      ]
+    }
+  },
+  "created": {
+    "dirs": [
+      ".claude/skills",
+      ".claude/skills/review"
+    ],
+    "json_containers": [
+      {
+        "file": ".claude/settings.local.json",
+        "pointer": ""
+      },
+      {
+        "file": ".claude/settings.local.json",
+        "pointer": "/hooks"
+      },
+      {
+        "file": ".claude/settings.local.json",
+        "pointer": "/hooks/PostToolUse"
+      }
+    ]
+  },
+  "blocks": [
+    {
+      "file": ".worktreeinclude",
+      "hash": "sha256:5e21000000000000000000000000000000000000000000000000000000000000",
+      "created_file": true,
+      "added_newline": false
+    }
+  ],
+  "pending": {
+    "plan_hash": "sha256:9d41000000000000000000000000000000000000000000000000000000000000",
+    "files": [
+      {
+        "path": ".claude/rules/arquitectura.md",
+        "before": null,
+        "after": "sha256:c3aa000000000000000000000000000000000000000000000000000000000000",
+        "temp": ".claude/rules/.hydor-0001.tmp",
+        "records": [
+          {
+            "target": "claude",
+            "kind": "file",
+            "pointer": null,
+            "hash": "sha256:c3aa000000000000000000000000000000000000000000000000000000000000",
+            "resource": "schemas:rule/arquitectura",
+            "origin": "created"
+          }
+        ]
+      },
+      {
+        "path": ".claude/settings.local.json",
+        "before": "sha256:0b11000000000000000000000000000000000000000000000000000000000000",
+        "after": "sha256:0b22000000000000000000000000000000000000000000000000000000000000",
+        "temp": ".claude/.hydor-0002.tmp",
+        "occurrences": {
+          "sha256:77c0000000000000000000000000000000000000000000000000000000000000": 1
+        },
+        "records": [
+          {
+            "target": "claude",
+            "kind": "json_entry",
+            "pointer": "/hooks/PostToolUse",
+            "hash": "sha256:88d0000000000000000000000000000000000000000000000000000000000000",
+            "resource": "harness:hook/format-rust",
+            "origin": "created"
+          }
+        ]
+      }
+    ],
+    "dirs": [
+      ".claude/rules"
+    ],
+    "json_containers": []
+  }
+}
