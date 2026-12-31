@@ -422,6 +422,7 @@ version = "0.1.0"
 dependencies = [
  "hydor-core",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
