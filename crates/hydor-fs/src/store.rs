@@ -193,10 +193,12 @@ impl ProjectLock {
 }
 
 /// Whether another run removed the folder at the same time. If it could not be created because it
-/// exists, it is no longer there: [`check_folder`] rejects anything else.
+/// exists, it is no longer there: [`check_folder`] rejects anything else. macOS says that the
+/// argument is not valid when the folder disappears while the file is being created.
 fn was_removed(error: &io::Error) -> bool {
     let kinds = [io::ErrorKind::NotFound, io::ErrorKind::AlreadyExists];
     kinds.contains(&error.kind())
+        || (cfg!(target_os = "macos") && error.kind() == io::ErrorKind::InvalidInput)
 }
 
 /// Times that a run tries to take the lock while others delete it.
