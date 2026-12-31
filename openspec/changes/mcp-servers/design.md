@@ -11,33 +11,36 @@
 | Module | Responsibility | May depend on |
 | --- | --- | --- |
 | `hydor-core::pack::mcp` | Leer servidores | `interpolate` |
-| `hydor-core::select::{link, validate}` | Referencias a servidores; secretos literales | `ir` |
-| `hydor-core::reconcile` | Filas 1 a 14 para claves | `canonical` |
-| `hydor-target-claude::mcp` | Traducir | `placeholders` |
+| `hydor-core::select` | Referencias a servidores | `ir` |
+| `hydor-core::validate` | Secretos literales y direcciones sin cifrar | `ir` |
+| `hydor-core::reconcile` | Filas 1 a 14 para claves, con la misma decisión que los archivos | `json` |
+| `hydor-target-claude::mcp` | Traducir | `extensions` |
 | `hydor-fs::json_edit` | Insertar, sustituir y quitar propiedades | — |
 
 ## Interfaces
 
 ```rust
-pub struct McpServer { pub meta: Meta, pub transport: McpTransport }
+pub struct McpServer { pub meta: Meta, pub transport: McpTransport, pub location: Location }
 pub enum McpTransport {
-    Stdio { command: Template, args: Vec<Template>, env: BTreeMap<String, ValueRef> },
-    Http { url: Template, headers: BTreeMap<String, ValueRef> },
+    Stdio { command: Template, args: Vec<Template>, env: BTreeMap<String, Setting> },
+    Http { url: Template, headers: BTreeMap<String, Setting> },
 }
-pub struct ValueRef { pub parts: Vec<ValuePart> }
-pub enum ValuePart { Literal(String), Env { var: String } }
+pub struct Setting { pub template: Template, pub location: Location }
 
-pub enum JsonEdit { /* lo anterior */ SetKey { pointer: JsonPointer, value: serde_json::Value }, RemoveKey { pointer: JsonPointer } }
-pub enum Destination { File(RelPath), JsonKey { file: RelPath, pointer: JsonPointer } }
+pub enum JsonEdit { /* lo anterior */ Set { old: Option<ContentHash>, value: serde_json::Value }, Unset { old: ContentHash } }
+pub enum JsonPlace<'a> { Key(&'a JsonPointer), Array(&'a JsonPointer) }
+pub struct Destination { pub path: RelPath, pub pointer: Option<JsonPointer> }
 ```
 
 - `Agent` gana `mcp_servers: Vec<R>`, y `mcp_servers` deja de ser un campo desconocido.
-- Nombres sensibles, sin distinguir mayúsculas: terminan en `_TOKEN`, `_KEY`, `_SECRET` o `_PASSWORD`, o son `Authorization` o `Cookie`.
+- `Setting` usa `Template`, la secuencia de partes de los hooks, en vez del `ValueRef` de ADR-0007: es la misma idea y evita dos tipos iguales.
+- `may_edit` recibe un `JsonPlace`: un state falsificado no puede registrar como clave el arreglo `/hooks/Stop`, que es de todos.
+- Nombres sensibles: los de `docs/architecture/ir.md`.
 - `VAR` cumple `^[A-Za-z_][A-Za-z0-9_]*$`.
 
 ## Errors
 
-Códigos nuevos: `pack.invalid_transport`, `pack.invalid_url`, `pack.invalid_env_name`, `validate.insecure_url`, `pack.unsupported_placeholder`, `validate.literal_secret`, `target.claude.literal_placeholder_in_mcp`. Un diagnóstico sobre un secreto muestra la clave y la posición, y `miette` no recibe el texto de esa línea.
+Códigos nuevos: `pack.invalid_transport`, `pack.invalid_url`, `pack.invalid_env_name`, `validate.insecure_url`, `pack.unsupported_placeholder`, `validate.literal_secret`, `target.claude.literal_placeholder_in_mcp`. `Diagnostic` gana `hides_source`: todo lo que se dice de un archivo de `mcp/` da la posición sin mostrar la línea, porque un error de sintaxis también enseñaría el secreto que tiene al lado.
 
 ## Data
 

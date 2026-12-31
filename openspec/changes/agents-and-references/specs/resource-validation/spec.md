@@ -10,7 +10,7 @@ Hydor MUST resolver cada skill que nombra un agent, por nombre corto o por id co
 
 #### Scenario: Mismo pack
 
-- **GIVEN** una skill `review` en los packs `harness` y `context`, y un agent de `harness` con `skills: [review]`
+- **GIVEN** un pack `harness` con una skill `review` y un agent con `skills: [review]`
 - **WHEN** se planea
 - **THEN** la referencia apunta a `harness:skill/review`
 

@@ -2,12 +2,12 @@
 
 ## 1. Lectura
 
-- [x] 1.1 Escribir las pruebas de `pack/agent.rs` y `documented_agent_parses`; fallan
+- [x] 1.1 Escribir las pruebas de `pack/resources.rs` y ; fallan
 - [x] 1.2 Implementar `Agent<RawRef>` y su lectura; pasan
 
 ## 2. Referencias
 
-- [x] 2.1 Escribir las pruebas de `link.rs` y `validate.rs`; fallan
+- [x] 2.1 Escribir las pruebas de `select.rs` y `select.rs`; fallan
 - [x] 2.2 Sustituir `assemble` por `link` y `validate`; pasan, y las de los cambios anteriores también
 - [x] 2.3 Escribir `explains_unresolved_reference`; ajustar el mensaje al ejemplo de `docs/specs/cli.md`; pasa
 

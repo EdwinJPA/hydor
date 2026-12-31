@@ -75,7 +75,7 @@ Hydor MUST guardar las aprobaciones en la carpeta de datos del usuario y MUST NO
 
 #### Scenario: Sync que falla
 
-- **GIVEN** un `sync` aprobado que falla antes de terminar
+- **GIVEN** un `sync` aprobado que falla al aplicar los cambios
 - **WHEN** se repite
 - **THEN** vuelve a preguntar
 
