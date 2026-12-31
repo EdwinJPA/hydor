@@ -8,4 +8,6 @@ pub mod id;
 pub mod ir;
 pub mod manifest;
 pub mod pack;
+pub mod reconcile;
 pub mod select;
+pub mod target;
