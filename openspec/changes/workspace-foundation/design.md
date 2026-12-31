@@ -28,7 +28,8 @@ Archivos de la raíz:
 - `clippy.toml`: `allow-unwrap-in-tests`, `allow-expect-in-tests` y `allow-panic-in-tests` en `true`. No cubren las funciones auxiliares de `tests/`: cada archivo de integración que las tenga lleva `#![allow(clippy::unwrap_used, reason = "test helpers may panic")]`.
 - `rust-toolchain.toml`: canal `1.100.1`, perfil `minimal`, componentes `rustfmt` y `clippy`.
 - `rustfmt.toml`: `newline_style = "Unix"`.
-- `deny.toml`: licencias de `docs/architecture/crosscutting.md`, `[licenses.private] ignore = true`, avisos de seguridad como error, `[bans] multiple-versions = "warn"` y `wildcards = "deny"`, y `[sources]` solo con crates.io.
+- `.cargo/config.toml`: `rustdocflags` con `-D warnings`, para que `cargo doc` falle igual en local y en la integración continua.
+- `deny.toml`: licencias de `docs/architecture/crosscutting.md`, `[licenses.private] ignore = true` e `include-dev = true`, avisos de seguridad como error también en dependencias transitivas, `[bans] multiple-versions = "warn"` y `wildcards = "deny"`, y `[sources]` solo con crates.io.
 
 ## Interfaces
 
@@ -41,12 +42,12 @@ Con `--version` escribe `hydor 0.1.0` y sale con 0. Con cualquier otra cosa escr
 Prueba de arquitectura, con funciones puras que se prueban con ejemplos que incumplen:
 
 ```rust
-fn forbidden_edges(manifests: &BTreeMap<String, toml::Table>) -> Vec<String>;
+fn forbidden_edges(manifests: &BTreeMap<String, toml::Table>, shared: &toml::Table) -> Vec<String>;
 fn impure_uses(crate_name: &str, sources: &BTreeMap<String, String>) -> Vec<String>;
 ```
 
-- Aristas permitidas: las de `overview.md`. Mira `dependencies`, `build-dependencies` y `target.*.dependencies`, no `dev-dependencies`.
-- Usos prohibidos en `hydor-core` y `hydor-target-*`: `std::fs`, `std::process`, `std::net`, `std::env`, `SystemTime`, `Instant`, `HashMap` y `HashSet`.
+- Aristas permitidas: las de `overview.md`. Mira `dependencies`, `build-dependencies` y `target.*.dependencies`, no `dev-dependencies`. Una dependencia renombrada cuenta con su nombre real.
+- Usos prohibidos en `hydor-core` y `hydor-target-*`: `std::fs`, `std::process`, `std::net`, `std::env`, `std::io`, `std::os`, `std::path`, `std::*`, `SystemTime`, `Instant`, `HashMap`, `HashSet` y `RandomState`.
 
 ## Errors
 

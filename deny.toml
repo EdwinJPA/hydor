@@ -1,9 +1,12 @@
 [advisories]
 version = 2
 yanked = "deny"
+unmaintained = "all"
+unsound = "all"
 
 [licenses]
 version = 2
+include-dev = true
 allow = [
     "Apache-2.0",
     "BSD-2-Clause",
