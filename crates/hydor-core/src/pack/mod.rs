@@ -1,27 +1,30 @@
 //! Packs: folders of resources read from memory.
 
+mod markdown;
+mod resources;
+
 use std::collections::BTreeMap;
 
-use crate::diagnostic::{
-    Checked, Code, Diagnostic, Diagnostics, Findings, Location, saturating_u32,
-};
-use crate::document::{
-    Codes, Entry, Fields, LocatedValue, Node, NodeValue, SourceText, check_schema_version,
-};
-use crate::id::{
-    ContentHash, FieldHasher, Name, RelPath, RelPathError, ResourceId, ResourceKind, is_device_name,
-};
-use crate::ir::{Asset, Invocation, Meta, Skill};
+use crate::diagnostic::{Checked, Code, Diagnostic, Diagnostics, Findings, Location};
+use crate::document::{Codes, Fields, Node, NodeValue, SourceText, check_schema_version};
+use crate::id::{ContentHash, FieldHasher, Name, RelPath, RelPathError, is_device_name};
+use crate::ir::{Agent, Command, RawRef, Rule, Skill};
+use resources::Reader;
 
 /// File that makes a folder a pack.
 pub const MANIFEST_FILE: &str = "hydor-pack.toml";
 /// Folders with resources. Everything else in a pack is ignored.
 pub const RESOURCE_FOLDERS: &[&str] = &["agents", "commands", "hooks", "mcp", "rules", "skills"];
 
+/// Most bytes of a file that Hydor interprets.
+const MAX_TEXT_BYTES: usize = 1024 * 1024;
+/// Most folders inside each other.
+pub const MAX_DEPTH: usize = 32;
+
 /// How large a pack can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Most files that it can have.
+    /// Most files and folders that it can have.
     pub files: usize,
     /// Largest size of a file, in bytes.
     pub file_bytes: u64,
@@ -71,6 +74,11 @@ pub const NOT_UTF8: Code = Code::new("pack.not_utf8");
 /// The pack is too large.
 pub const LIMIT_EXCEEDED: Code = Code::new("pack.limit_exceeded");
 
+/// A path pattern of a rule is not valid.
+pub const INVALID_GLOB: Code = Code::new("pack.invalid_glob");
+/// A resource needs a text and has none.
+pub const EMPTY_BODY: Code = Code::new("pack.empty_body");
+
 /// Every code of this module.
 pub const CODES: &[Code] = &[
     MISSING_MANIFEST,
@@ -89,6 +97,8 @@ pub const CODES: &[Code] = &[
     INVALID_PATH,
     NOT_UTF8,
     LIMIT_EXCEEDED,
+    INVALID_GLOB,
+    EMPTY_BODY,
 ];
 
 /// Files of a pack, normalized so that every machine sees the same bytes.
@@ -116,8 +126,14 @@ pub struct ParsedPack {
     pub name: Name,
     /// What the pack says about itself.
     pub info: PackInfo,
+    /// Rules, sorted by name.
+    pub rules: Vec<Rule>,
     /// Skills, sorted by name.
     pub skills: Vec<Skill>,
+    /// Agents, sorted by name, with references as they are written.
+    pub agents: Vec<Agent<RawRef>>,
+    /// Commands, sorted by name.
+    pub commands: Vec<Command>,
 }
 
 impl PackTree {
@@ -156,6 +172,11 @@ impl PackTree {
         std::str::from_utf8(bytes).ok()
     }
 
+    /// Bytes of all its files.
+    pub fn size(&self) -> u64 {
+        self.files.values().map(|bytes| bytes.len() as u64).sum()
+    }
+
     /// Hash of the normalized content.
     pub fn hash(&self) -> ContentHash {
         let mut hasher = FieldHasher::new("hydor-pack-v1");
@@ -173,6 +194,14 @@ impl PackTree {
     /// Fails if the file is not UTF-8. The file must exist in the pack.
     fn text(&self, path: &str, bytes: &[u8]) -> Result<SourceText, Diagnostic> {
         let file = self.display(path);
+        if bytes.len() > MAX_TEXT_BYTES {
+            return Err(Diagnostic::error(
+                LIMIT_EXCEEDED,
+                "el archivo ocupa más de 1 MiB",
+                "divídelo o mueve parte a otro archivo",
+            )
+            .at(Location::start(file)));
+        }
         match std::str::from_utf8(bytes) {
             Ok(text) => Ok(SourceText {
                 file,
@@ -196,7 +225,7 @@ fn is_interpreted(path: &RelPath) -> bool {
     let components: Vec<&str> = path.components().collect();
     matches!(
         components.as_slice(),
-        [MANIFEST_FILE] | ["skills", _, "SKILL.md"]
+        [MANIFEST_FILE] | ["skills", _, "SKILL.md"] | ["rules" | "agents" | "commands", _]
     )
 }
 
@@ -219,8 +248,14 @@ pub fn is_reserved(path: &str) -> bool {
     RelPath::parse(path).is_ok_and(|path| reserved_component(&path).is_some())
 }
 
+/// Start of the folders that Claude Code reads on its own, such as `.claude-plugin`.
+const CONFIGURATION: &str = ".claude";
+
 fn reserved_component(path: &RelPath) -> Option<&str> {
-    let is_inside = |component: &&str| component.eq_ignore_ascii_case(".claude");
+    let is_inside = |component: &&str| {
+        let start = component.get(..CONFIGURATION.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(CONFIGURATION))
+    };
     let is_file = |component: &&str| {
         ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"]
             .iter()
@@ -274,15 +309,16 @@ pub fn parse_pack(name: &Name, tree: &PackTree) -> Result<Checked<ParsedPack>, D
         findings.push(error);
         PackInfo::default()
     });
-    let skills = skill_folders(tree, &mut findings)
-        .into_iter()
-        .filter_map(|(folder, files)| read_skill(name, tree, folder, &files, &mut findings))
-        .collect();
-    findings.into_result(Some(ParsedPack {
+    let reader = Reader { pack: name, tree };
+    let pack = ParsedPack {
         name: name.clone(),
         info,
-        skills,
-    }))
+        rules: reader.rules(&mut findings),
+        skills: reader.skills(&mut findings),
+        agents: reader.agents(&mut findings),
+        commands: reader.commands(&mut findings),
+    };
+    findings.into_result(Some(pack))
 }
 
 const MANIFEST_CODES: Codes = Codes {
@@ -291,11 +327,6 @@ const MANIFEST_CODES: Codes = Codes {
     missing: MISSING_FIELD,
     invalid: INVALID_VALUE,
     version: UNSUPPORTED_VERSION,
-};
-
-const FRONTMATTER_CODES: Codes = Codes {
-    syntax: INVALID_FRONTMATTER,
-    ..MANIFEST_CODES
 };
 
 fn read_info(tree: &PackTree, findings: &mut Findings) -> Result<PackInfo, Diagnostic> {
@@ -350,252 +381,10 @@ fn read_info(tree: &PackTree, findings: &mut Findings) -> Result<PackInfo, Diagn
     Ok(info)
 }
 
-type Files<'a> = Vec<(RelPath, &'a Vec<u8>)>;
-
-fn skill_folders<'a>(tree: &'a PackTree, findings: &mut Findings) -> BTreeMap<&'a str, Files<'a>> {
-    let mut folders: BTreeMap<&str, Files<'_>> = BTreeMap::new();
-    for (path, bytes) in &tree.files {
-        let Some(inside) = path.as_str().strip_prefix("skills/") else {
-            continue;
-        };
-        match inside
-            .split_once('/')
-            .map(|(folder, file)| (folder, RelPath::parse(file)))
-        {
-            Some((folder, Ok(file))) => folders.entry(folder).or_default().push((file, bytes)),
-            _ => findings.push(
-                Diagnostic::error(
-                    UNEXPECTED_FILE,
-                    "este archivo no forma parte de ninguna skill",
-                    "ponlo en la carpeta de una skill, `skills/<nombre>/`, o fuera de `skills/`",
-                )
-                .at(Location::start(tree.display(path.as_str()))),
-            ),
-        }
-    }
-    folders
-}
-
-fn read_skill(
-    pack: &Name,
-    tree: &PackTree,
-    folder: &str,
-    files: &Files<'_>,
-    findings: &mut Findings,
-) -> Option<Skill> {
-    let folder_path = tree.display(&format!("skills/{folder}"));
-    let Ok(name) = Name::parse(folder) else {
-        findings.push(
-            Diagnostic::error(
-                INVALID_NAME,
-                format!("`{folder}` no es un nombre de skill válido"),
-                "usa minúsculas, números y guiones, por ejemplo `mi-skill`",
-            )
-            .at(Location::start(folder_path)),
-        );
-        return None;
-    };
-    let id = ResourceId {
-        pack: pack.clone(),
-        kind: ResourceKind::Skill,
-        name,
-    };
-    let mut own = Findings::default();
-    let skill = match files.iter().find(|(path, _)| path.as_str() == "SKILL.md") {
-        Some((_, bytes)) => tree
-            .text(&format!("skills/{folder}/SKILL.md"), bytes)
-            .and_then(|source| skill_from_text(&id, source, files, &mut own)),
-        None => Err(Diagnostic::error(
-            MISSING_SKILL_FILE,
-            format!("la skill `{folder}` no tiene `SKILL.md`"),
-            "crea `SKILL.md` en su carpeta",
-        )
-        .at(Location::start(folder_path))),
-    };
-    let skill = skill.map_err(|error| own.push(error)).ok();
-    findings.absorb_for(own, &id);
-    skill
-}
-
-struct Markdown {
-    frontmatter: Node,
-    body: String,
-    body_line: u32,
-}
-
-fn split_frontmatter(source: &SourceText) -> Result<Markdown, Diagnostic> {
-    let start = Location::start(&source.file);
-    let Some(rest) = source.text.strip_prefix("---\n") else {
-        return Ok(Markdown {
-            frontmatter: Node {
-                value: NodeValue::Table(Vec::new()),
-                location: start,
-            },
-            body: source.text.clone(),
-            body_line: 1,
-        });
-    };
-    let mut yaml_end = 0;
-    let closing = rest.split_inclusive('\n').find(|line| {
-        let is_closing = line.trim_end() == "---";
-        if !is_closing {
-            yaml_end += line.len();
-        }
-        is_closing
-    });
-    let Some(closing) = closing else {
-        return Err(Diagnostic::error(
-            INVALID_FRONTMATTER,
-            "el frontmatter no se cierra",
-            "añade una línea `---` después del último campo",
-        )
-        .at(start));
-    };
-    let yaml = SourceText {
-        file: source.file.clone(),
-        text: rest[..yaml_end].to_owned(),
-    };
-    let mut frontmatter = Node::from_yaml(&yaml, 2, &FRONTMATTER_CODES)?;
-    if frontmatter.value == NodeValue::Null {
-        frontmatter.value = NodeValue::Table(Vec::new());
-    }
-    let lines = yaml.text.matches('\n').count() + 3;
-    Ok(Markdown {
-        frontmatter,
-        body: rest[yaml_end + closing.len()..].to_owned(),
-        body_line: saturating_u32(lines),
-    })
-}
-
-fn skill_from_text(
-    id: &ResourceId,
-    source: SourceText,
-    files: &Files<'_>,
-    findings: &mut Findings,
-) -> Result<Skill, Diagnostic> {
-    let codes = &FRONTMATTER_CODES;
-    let markdown = split_frontmatter(&source)?;
-    let NodeValue::Table(entries) = &markdown.frontmatter.value else {
-        return Err(Diagnostic::error(
-            INVALID_FRONTMATTER,
-            "el frontmatter tiene que ser una lista de campos",
-            "escribe cada campo como `clave: valor`",
-        )
-        .at(markdown.frontmatter.location));
-    };
-    let known = ["name", "description", "invocation", "extensions"];
-    let start = Location::start(&source.file);
-    let fields = Fields::new(entries, start, &known, codes, findings);
-    if let Some(entry) = fields.get("name") {
-        findings.keep(check_name(entry, id, codes));
-    }
-    let description = fields.required("description", findings);
-    let description = description.and_then(|entry| {
-        let read = read_description(entry, &fields, codes);
-        findings.keep(read)
-    });
-    let invocation = fields.get("invocation").and_then(|entry| {
-        let read = read_invocation(entry, codes, findings);
-        findings.keep(read)
-    });
-    let extensions = fields.get("extensions");
-    let extensions = extensions.and_then(|entry| findings.keep(read_extensions(entry, codes)));
-    Ok(Skill {
-        meta: Meta {
-            id: id.clone(),
-            description,
-            file: source.file.clone(),
-            extensions: extensions.unwrap_or_default(),
-        },
-        body: markdown.body,
-        body_location: Location {
-            line: markdown.body_line,
-            ..Location::start(source.file)
-        },
-        assets: files
-            .iter()
-            .filter(|(path, _)| path.as_str() != "SKILL.md")
-            .map(|(path, bytes)| Asset {
-                path: path.clone(),
-                bytes: (*bytes).clone(),
-            })
-            .collect(),
-        invocation: invocation.unwrap_or(DEFAULT_INVOCATION),
-    })
-}
-
-fn check_name(entry: &Entry, id: &ResourceId, codes: &Codes) -> Result<(), Diagnostic> {
-    let text = entry.text(codes)?;
-    if text == id.name.as_str() {
-        return Ok(());
-    }
-    Err(Diagnostic::error(
-        NAME_MISMATCH,
-        format!(
-            "`name` es `{text}` y su archivo o carpeta se llama `{}`",
-            id.name
-        ),
-        "usa el mismo nombre en los dos sitios",
-    )
-    .at(entry.node.location.clone()))
-}
-
-fn read_description(
-    entry: &Entry,
-    fields: &Fields<'_>,
-    codes: &Codes,
-) -> Result<String, Diagnostic> {
-    let text = entry.text(codes)?;
-    if text.trim().is_empty() {
-        return Err(fields
-            .missing("description")
-            .at(entry.node.location.clone()));
-    }
-    Ok(text.to_owned())
-}
-
-const DEFAULT_INVOCATION: Invocation = Invocation {
-    by_user: true,
-    by_model: true,
-};
-
-fn read_invocation(
-    entry: &Entry,
-    codes: &Codes,
-    findings: &mut Findings,
-) -> Result<Invocation, Diagnostic> {
-    let entries = entry.table(codes)?;
-    let location = entry.key_location.clone();
-    let fields = Fields::new(entries, location, &["user", "model"], codes, findings);
-    let read = |key| {
-        fields
-            .get(key)
-            .map_or(Ok(true), |entry| entry.boolean(codes))
-    };
-    Ok(Invocation {
-        by_user: read("user")?,
-        by_model: read("model")?,
-    })
-}
-
-fn read_extensions(
-    entry: &Entry,
-    codes: &Codes,
-) -> Result<BTreeMap<String, BTreeMap<String, LocatedValue>>, Diagnostic> {
-    entry
-        .table(codes)?
-        .iter()
-        .map(|target| {
-            let values = target.table(codes)?.iter();
-            let values = values.map(|field| (field.key.clone(), field.located()));
-            Ok((target.key.clone(), values.collect()))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::Invocation;
 
     const PACK: &str = "schema_version = 1\n[pack]\nname = \"harness\"\n";
     const SKILL: &str = "---\ndescription: Revisa\n---\nPasos\n";
@@ -877,11 +666,19 @@ mod tests {
             ".mcp.json",
             ".claude/settings.json",
             "x/.CLAUDE/y",
+            ".claude-plugin/plugin.json",
+            "docs/.Claude-Plugin/x",
         ] {
             let path = RelPath::parse(&format!("skills/review/{name}")).unwrap();
             let found = PackTree::new("p", [(path, Vec::new())]).unwrap_err();
             assert_eq!(found.as_slice()[0].code, RESERVED_NAME, "{name}");
         }
+    }
+
+    #[test]
+    fn rejects_a_huge_markdown_file() {
+        let text = format!("---\ndescription: x\n---\n{}", "a".repeat(1024 * 1024));
+        assert_eq!(skill_error(&text), at("pack.limit_exceeded", "1:1"));
     }
 
     #[test]

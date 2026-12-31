@@ -73,6 +73,11 @@ impl Name {
         RelPath(self.0.clone())
     }
 
+    /// Name of a file with an extension.
+    pub fn to_file(&self, extension: &'static str) -> RelPath {
+        RelPath(format!("{}.{extension}", self.0))
+    }
+
     /// The name as text.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -169,7 +174,7 @@ impl RelPath {
 
     /// Key that is equal for two paths that some file systems cannot tell apart.
     pub fn case_key(&self) -> String {
-        self.0.to_lowercase()
+        fold_case(&self.0)
     }
 }
 
@@ -183,6 +188,7 @@ fn check_component(component: &str) -> Result<(), RelPathError> {
     let is_forbidden = |character: char| {
         character.is_control()
             || is_invisible(character)
+            || is_combining(character)
             || matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\')
     };
     if let Some(character) = component.chars().find(|character| is_forbidden(*character)) {
@@ -197,10 +203,20 @@ fn check_component(component: &str) -> Result<(), RelPathError> {
     Ok(())
 }
 
+/// Form of a text that is equal for the names that some file systems cannot tell apart.
+pub fn fold_case(text: &str) -> String {
+    text.to_uppercase().to_lowercase()
+}
+
+/// Accents that go apart from their letter. Some file systems join them and others do not.
+fn is_combining(character: char) -> bool {
+    matches!(character, '\u{300}'..='\u{36f}')
+}
+
 /// Characters that hide or reorder the ones around them.
 pub fn is_invisible(character: char) -> bool {
-    matches!(character, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    matches!(character, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{2028}' | '\u{2029}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Whether Windows reserves the name of a file or folder.
@@ -229,13 +245,19 @@ impl fmt::Display for RelPath {
 /// Kind of resource that Hydor manages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResourceKind {
+    /// Instructions, sometimes only for some paths.
+    Rule,
     /// Folder with instructions and support files.
     Skill,
+    /// Agent with its own prompt.
+    Agent,
+    /// Prompt that the user invokes by name.
+    Command,
 }
 
 impl ResourceKind {
     /// Every kind.
-    pub const ALL: &[Self] = &[Self::Skill];
+    pub const ALL: &[Self] = &[Self::Rule, Self::Skill, Self::Agent, Self::Command];
 
     /// Reads a kind as it is written in identifiers.
     pub fn parse(text: &str) -> Option<Self> {
@@ -246,7 +268,10 @@ impl ResourceKind {
     /// Kind as it is written in identifiers.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Rule => "rule",
             Self::Skill => "skill",
+            Self::Agent => "agent",
+            Self::Command => "command",
         }
     }
 }
@@ -428,6 +453,7 @@ mod tests {
             ("a?", ForbiddenCharacter('?')),
             ("a\u{202e}gpj.sh", ForbiddenCharacter('\u{202e}')),
             ("a\u{200b}", ForbiddenCharacter('\u{200b}')),
+            ("e\u{301}", ForbiddenCharacter('\u{301}')),
             ("a.", TrailingDotOrSpace),
             ("a /b", TrailingDotOrSpace),
             ("NUL", DeviceName),
@@ -444,6 +470,7 @@ mod tests {
     fn case_key_joins_paths_that_only_differ_in_case() {
         let key = |path| RelPath::parse(path).unwrap().case_key();
         assert_eq!(key("Docs/GUÍA.md"), key("docs/guía.md"));
+        assert_eq!(key("\u{17f}KILL.md"), key("SKILL.md"));
         assert_ne!(key("docs/a.md"), key("docs/b.md"));
     }
 

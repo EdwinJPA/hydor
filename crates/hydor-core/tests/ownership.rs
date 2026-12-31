@@ -17,7 +17,8 @@ const OWNERS: [&str; 2] = ["one", "two"];
 
 #[derive(Debug, Clone)]
 enum Step {
-    /// The user writes a file. Small numbers are also contents of packs.
+    /// The user writes a file. Small numbers are also contents of packs. Writing the same bytes
+    /// that Hydor left is not an edit.
     Edit {
         path: usize,
         text: u8,
@@ -180,7 +181,6 @@ proptest! {
                 Step::Edit { path: index, text } => {
                     let path = path(*index);
                     if project.disk.contains_key(&path) || project.is_free(&path) {
-                        // The same bytes that Hydor left are not an edit.
                         let record = project.records.get(&path);
                         let is_same = record.is_some_and(|record| {
                             record.origin == Origin::Created

@@ -24,7 +24,9 @@ manifest.path_not_found
 manifest.unknown_key
 manifest.unknown_target
 manifest.unsupported_version
+pack.empty_body
 pack.invalid_frontmatter
+pack.invalid_glob
 pack.invalid_name
 pack.invalid_path
 pack.invalid_toml
@@ -52,3 +54,7 @@ target.claude.typed_field_in_extensions
 target.claude.unknown_extension_field
 target.claude.unknown_option
 target.destination_collision
+validate.ambiguous_ref
+validate.duplicate_name
+validate.unresolved_ref
+validate.wrong_ref_kind

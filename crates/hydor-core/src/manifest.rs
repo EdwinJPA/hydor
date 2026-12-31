@@ -228,6 +228,17 @@ fn read_source(entry: &Entry, findings: &mut Findings) -> Option<Source> {
     let fields = Fields::new(entries, location, &["path"], &FORMAT, findings);
     let path = fields.required("path", findings)?;
     match path.text(&FORMAT) {
+        Ok(text) if text.starts_with("\\\\") || text.starts_with("//") => {
+            findings.push(
+                Diagnostic::error(
+                    INVALID_VALUE,
+                    "`path` no puede ser una ruta de red",
+                    "copia el pack a una carpeta local o usa una fuente git",
+                )
+                .at(path.node.location.clone()),
+            );
+            None
+        }
         Ok(text) if !text.trim().is_empty() => Some(Source::Path {
             path: text.to_owned(),
             location: path.node.location.clone(),
@@ -367,14 +378,16 @@ mod tests {
     #[test]
     fn reports_every_invalid_source() {
         let text = "schema_version = 1\n[project]\ntargets = [\"claude\"]\n[sources]\n\
-                    Bad_Name = { path = \"a\" }\nempty = { path = \"\" }\nnone = {}\nnumber = 3\n";
+                    Bad_Name = { path = \"a\" }\nempty = { path = \"\" }\nnone = {}\nnumber = 3\nunc = { path = '\\\\host\\share' }\nnet = { path = \"//host/share\" }\n";
         assert_eq!(
             errors(text),
             [
                 ("manifest.invalid_name", 5, 1),
                 ("manifest.invalid_value", 6, 18),
                 ("manifest.missing_field", 7, 1),
-                ("manifest.invalid_value", 8, 10)
+                ("manifest.invalid_value", 8, 10),
+                ("manifest.invalid_value", 9, 16),
+                ("manifest.invalid_value", 10, 16)
             ]
         );
     }

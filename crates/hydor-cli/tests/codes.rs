@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use hydor_core::{lock, manifest, pack, reconcile, state, target};
+use hydor_core::{lock, manifest, pack, reconcile, select, state, target};
 use support::repository;
 
 fn declared_in(folder: &Path, found: &mut Vec<String>) {
@@ -31,6 +31,7 @@ fn code_catalog() {
         manifest::CODES,
         pack::CODES,
         reconcile::CODES,
+        select::CODES,
         state::CODES,
         target::CODES,
         hydor_source::path::CODES,

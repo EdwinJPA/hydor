@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
-use hydor_core::diagnostic::{Checked, Diagnostic, Diagnostics, Findings};
+use hydor_core::diagnostic::{Checked, Diagnostic, Diagnostics, Findings, Location};
 use hydor_core::document::SourceText;
 use hydor_core::id::{Name, RelPath, ResourceId};
 use hydor_core::ir::Ir;
 use hydor_core::lock::{Lock, LockedPack};
 use hydor_core::manifest::{self, Manifest, Source, TargetOptions, parse_manifest};
-use hydor_core::pack::{Limits, PackInfo, PackTree, parse_pack};
+use hydor_core::pack::{self, Limits, PackInfo, PackTree, parse_pack};
 use hydor_core::reconcile::{Current, Force, Mode, Plan, TargetPlan, reconcile};
 use hydor_core::select::assemble;
 use hydor_core::state::{Recovered, State, TargetState};
@@ -24,6 +24,8 @@ use tracing::info;
 use crate::NEEDS_TRUST;
 
 const MANIFEST_FILE: &str = "hydor.toml";
+/// Most bytes of all the packs of a project, which are read into memory.
+const MAX_PROJECT_BYTES: u64 = 200 * 1024 * 1024;
 const TARGETS: &[&dyn Target] = &[&ClaudeTarget];
 
 /// What a command would do, with what the user needs to understand it.
@@ -61,16 +63,24 @@ pub(crate) struct Sources {
 impl Sources {
     /// Text of the files that some diagnostics point to.
     pub(crate) fn texts(&self, diagnostics: &[Diagnostic]) -> BTreeMap<String, String> {
-        let files = diagnostics.iter().filter_map(|found| {
-            let file = &found.location.as_ref()?.file;
+        let mut texts = BTreeMap::new();
+        for found in diagnostics {
+            let Some(Location { file, .. }) = &found.location else {
+                continue;
+            };
+            if texts.contains_key(file) {
+                continue;
+            }
             let own = self.texts.iter().find(|source| source.file == *file);
             let text = match own {
-                Some(source) => source.text.as_str(),
-                None => self.packs.iter().find_map(|pack| pack.source(file))?,
+                Some(source) => Some(source.text.as_str()),
+                None => self.packs.iter().find_map(|pack| pack.source(file)),
             };
-            Some((file.clone(), text.to_owned()))
-        });
-        files.collect()
+            if let Some(text) = text {
+                texts.insert(file.clone(), text.to_owned());
+            }
+        }
+        texts
     }
 }
 
@@ -165,8 +175,8 @@ pub(crate) fn prepare(
     }
     log(start, "plan");
 
-    let resources = read.ir.skills.into_iter();
-    let resources = resources.map(|skill| (skill.meta.id, skill.meta.description));
+    let resources = read.ir.metas();
+    let resources = resources.map(|meta| (meta.id.clone(), meta.description.clone()));
     findings.into_result(Some(Project {
         plan: Plan { targets },
         packs: read.packs,
@@ -242,10 +252,22 @@ fn read_packs(
     let mut packs = BTreeMap::new();
     let mut lock = Lock::default();
     for (name, source) in &manifest.sources {
-        let Source::Path { path, .. } = source;
+        let Source::Path { path, location } = source;
         let label = format!("path+{path}");
         match read_source(root, name, source) {
             Ok(tree) => {
+                let size: u64 = sources.packs.iter().map(PackTree::size).sum();
+                if size + tree.size() > MAX_PROJECT_BYTES {
+                    findings.push(
+                        Diagnostic::error(
+                            pack::LIMIT_EXCEEDED,
+                            "los packs del proyecto ocupan más de 200 MiB en total",
+                            "quita fuentes o saca de los packs lo que no sea un recurso",
+                        )
+                        .at(location.clone()),
+                    );
+                    break;
+                }
                 if let Some(pack) = findings.absorb(parse_pack(name, &tree)) {
                     let info = pack.info.clone();
                     let entry = Pack {
@@ -267,11 +289,8 @@ fn read_packs(
             }
         }
     }
-    findings.into_result(Some(ReadPacks {
-        ir: assemble(parsed),
-        packs,
-        lock,
-    }))
+    let ir = findings.absorb(assemble(parsed));
+    findings.into_result(ir.map(|ir| ReadPacks { ir, packs, lock }))
 }
 
 fn read_source(root: &Path, name: &Name, source: &Source) -> Result<PackTree, Diagnostics> {
