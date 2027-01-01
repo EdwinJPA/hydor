@@ -75,4 +75,4 @@ None
 
 ## Open questions
 
-- Proveedor de firma para Windows (Q1), repositorio de releases (Q2) y licencia (Q3). Se resuelven antes de empezar.
+- Proveedor de firma para Windows (Q1) y visibilidad del repositorio (Q2). Se resuelven antes de empezar.

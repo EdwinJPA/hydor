@@ -23,7 +23,7 @@
 
 ## 5. Publicar
 
-- [ ] 5.1 Escribir `LICENSE`, `CHANGELOG.md` e «Instalar» en `README.md`
+- [ ] 5.1 Escribir `CHANGELOG.md` e «Instalar» en `README.md`; `LICENSE` ya existe, MIT
 - [ ] 5.2 Con el permiso del usuario, subir `v0.1.0-rc.1` y completar la aceptación en un Windows y un macOS sin Rust
 
 ## 6. Validation loop

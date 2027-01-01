@@ -43,7 +43,7 @@
 - B. Licencia comercial definitiva: exige decidir precio y condiciones antes de publicar.
 - C. Código abierto: contradice «Software propietario» de `README.md`.
 
-**Answer:**
+**Answer:** C, con licencia MIT: «licencia, mit, abierto para todos» (2027-01-01). Sustituye al plan de licencia comercial.
 
 ## Accepted assumptions
 
@@ -53,4 +53,4 @@ Ninguna.
 
 Ninguna.
 
-**Status:** Blocked: faltan Q1, Q2 y Q3
+**Status:** Blocked: faltan Q1 y Q2
