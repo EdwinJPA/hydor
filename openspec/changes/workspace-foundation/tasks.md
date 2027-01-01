@@ -20,16 +20,16 @@
 
 - [x] 4.1 Escribir `deny.toml`; `cargo deny check` pasa (instalar `cargo-deny` 0.22.3 con permiso)
 - [x] 4.2 Escribir `.github/workflows/check.yml` con la matriz `ubuntu-24.04`, `windows-2025` y `macos-26`, las cuatro compuertas de Cargo, y `cargo deny check` solo en Linux; el YAML se valida al subirlo
-- [ ] 4.3 Con el repositorio creado y el permiso del usuario para subir, comprobar que `check.yml` termina en verde en los tres sistemas
+- [x] 4.3 Con el repositorio creado y el permiso del usuario para subir, comprobar que `check.yml` termina en verde en los tres sistemas
 - [x] 4.4 Actualizar «Desarrollo» de `README.md` y «Comandos» de `CLAUDE.md` con las compuertas reales; los comandos escritos funcionan
 
 ## 5. Validation loop
 
-- [ ] 5.1 Every final gate passes
+- [x] 5.1 Every final gate passes
 - [x] 5.2 Evaluate every scenario, with another agent if the user approved it
 - [x] 5.3 Review the diff, and its security if needed, with another agent if the user approved it
 - [x] 5.4 Fix serious findings and repeat, three rounds at most
-- [ ] 5.5 verification.md: evidence per scenario and NFR, then mark every task as done, this one included
+- [x] 5.5 verification.md: evidence per scenario and NFR, then mark every task as done, this one included
 
 ## Closing
 

@@ -36,6 +36,6 @@ Comprobado el 2026-12-31 en Windows 11 con Rust 1.100.1 y git 2.56.1. Las prueba
 - Agente `revisor-arquitectura`: 39 de 40 escenarios; el que falta, aplazado por el plan de pruebas a `sync-and-state`. Dos hallazgos críticos, sobre permisos y comandos incrustados que no se detectaban. Corregidos.
 - Agente `security-auditor`: comparó la salida con el Claude Code instalado, aislado y sin red real. Encontró, entre otros, una skill que traía un plugin con hooks. Los 15 ataques se repitieron tras corregirlos, y ninguno pasa.
 
-## Pending
+## Continuous integration
 
-- `check.yml` no se ha ejecutado, porque no hay repositorio en GitHub: Linux y macOS están sin probar. La tarea de las compuertas y la de esta verificación se marcan cuando termine en verde.
+`check.yml` termina en verde en Ubuntu 24.04, Windows Server 2025 y macOS 26 con el commit `b13d49b` (ejecución 53057819898).

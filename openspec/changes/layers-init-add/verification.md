@@ -26,6 +26,6 @@ Comprobado el 2026-12-31 en Windows 11 con Rust 1.100.1 y git 2.56.1. Las prueba
 - Las pruebas detectaron, antes de la revisión, que el error de `--name` mostraba un token de la URL. Corregido.
 - Mutaciones: 10. Sobrevivieron tres: dos tienen ya su prueba y la otra es equivalente.
 
-## Pending
+## Continuous integration
 
-- `check.yml` no se ha ejecutado, porque no hay repositorio en GitHub: Linux y macOS están sin probar. La tarea de las compuertas y la de esta verificación se marcan cuando termine en verde.
+`check.yml` termina en verde en Ubuntu 24.04, Windows Server 2025 y macOS 26 con el commit `b13d49b` (ejecución 53057819898). En macOS falló `a_folder_is_relative_to_the_manifest`, con el proyecto detrás de un enlace. Corregido en `b13d49b`.

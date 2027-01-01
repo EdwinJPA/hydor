@@ -20,7 +20,6 @@ Agente `code-reviewer`, una vuelta: ningún hallazgo crítico, cuatro importante
 - La prueba de arquitectura no detectaba dependencias renombradas ni disco a través de `Path`, `std::io` o `std::os`.
 - Los comandos documentados no eran las compuertas reales; una carpeta sin `Cargo.toml` en `crates/` rompía la prueba; se cancelaban ejecuciones de `main`.
 
-## Pending
+## Continuous integration
 
-- NFR-10 y tarea 4.3: `check.yml` no se ha ejecutado, porque no hay repositorio en GitHub. Linux y macOS están sin probar.
-- Tarea 5.5: se marca cuando 4.3 termine.
+`check.yml` termina en verde en Ubuntu 24.04, Windows Server 2025 y macOS 26 con el commit `b13d49b` (ejecución 53057819898).

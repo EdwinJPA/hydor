@@ -29,7 +29,10 @@ Comprobado el 2026-12-31 en Windows 11 con Rust 1.100.1 y git 2.56.1. Las prueba
 - Agente `revisor-arquitectura`: ningún crítico, tres importantes y tres menores. 3.000 secuencias al azar de `sync` y `clean` sin perder claves ni entradas. Se corrigieron todos, salvo los espacios dentro del contenedor editado, que pasan a ser una excepción declarada de NFR-3 (ADR-0016).
 - Mutaciones: 33. Sobrevivieron cinco, y las cinco tienen ya su prueba.
 
+## Continuous integration
+
+`check.yml` termina en verde en Ubuntu 24.04, Windows Server 2025 y macOS 26 con el commit `b13d49b` (ejecución 53057819898).
+
 ## Pending
 
 - Que Claude Code ejecute los hooks instalados: gasta uso de la cuenta del usuario.
-- `check.yml` no se ha ejecutado, porque no hay repositorio en GitHub: Linux y macOS están sin probar. La tarea de las compuertas y la de esta verificación se marcan cuando termine en verde.

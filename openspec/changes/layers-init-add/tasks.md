@@ -23,11 +23,11 @@
 
 ## 5. Validation loop
 
-- [ ] 5.1 Every final gate passes. En Windows, todas; falta `check.yml` en Linux y macOS
+- [x] 5.1 Every final gate passes.
 - [x] 5.2 Evaluate every scenario, with another agent if the user approved it
 - [x] 5.3 Review the diff, and its security if needed, with another agent if the user approved it
 - [x] 5.4 Fix serious findings and repeat, three rounds at most
-- [ ] 5.5 verification.md: evidence per scenario and NFR, then mark every task as done, this one included
+- [x] 5.5 verification.md: evidence per scenario and NFR, then mark every task as done, this one included
 
 ## Closing
 

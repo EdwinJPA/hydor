@@ -35,6 +35,6 @@ Comprobado el 2026-12-31 en Windows 11 con Rust 1.100.1 y git 2.56.1. Las prueba
 - Agente `revisor-arquitectura`, junto con `clean-and-drift`: dos críticos y cinco importantes. Los críticos: un enlace en `.hydor/*.tmp` hacía que `sync` sobrescribiera un archivo ajeno, y una carpeta se borraba a través de un enlace. Los siete están corregidos con su prueba.
 - En la revisión de `hooks-in-shared-json` se repitió la recuperación con el binario: 640 procesos matados, 138 con el diario a medias, sin pérdidas.
 
-## Pending
+## Continuous integration
 
-- `check.yml` no se ha ejecutado, porque no hay repositorio en GitHub: Linux y macOS están sin probar. La tarea de las compuertas y la de esta verificación se marcan cuando termine en verde.
+`check.yml` termina en verde en Ubuntu 24.04, Windows Server 2025 y macOS 26 con el commit `b13d49b` (ejecución 53057819898). En macOS falló `two_writers_never_coincide`: el sistema contesta «argumento no válido» si la carpeta del bloqueo desaparece. Corregido en `9c6f806`.
