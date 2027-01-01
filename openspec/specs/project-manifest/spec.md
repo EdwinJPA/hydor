@@ -1,0 +1,63 @@
+# project-manifest Specification
+
+## Purpose
+Define cómo se carga `hydor.toml` y qué errores recibe el usuario cuando no es válido, según el formato de `docs/specs/manifest.md`.
+
+## Requirements
+
+### Requirement: Carga del manifiesto
+
+Hydor MUST leer `hydor.toml` de la raíz del proyecto, que es el directorio actual o el de `--project`.
+
+#### Scenario: Proyecto con manifiesto
+
+- **GIVEN** una carpeta con un `hydor.toml` válido
+- **WHEN** se ejecuta `hydor plan --project <carpeta>` desde otro sitio
+- **THEN** se usa ese manifiesto y las fuentes `path` se resuelven desde su carpeta
+
+#### Scenario: Sin manifiesto
+
+- **WHEN** se ejecuta `hydor plan` en una carpeta sin `hydor.toml`
+- **THEN** termina con código 1 y el diagnóstico `manifest.not_found`, que sugiere crearlo
+
+### Requirement: Claves estrictas
+
+Hydor MUST rechazar cualquier clave que el formato no define, con su posición.
+
+#### Scenario: Clave mal escrita
+
+- **GIVEN** un manifiesto con `[project]` y `target = ["claude"]`
+- **WHEN** se carga
+- **THEN** el diagnóstico `manifest.unknown_key` señala el archivo, la línea y la columna de `target`
+
+#### Scenario: Opción de target desconocida
+
+- **GIVEN** `[targets.claude]` con `modo = "loose"`
+- **WHEN** se carga
+- **THEN** el diagnóstico `target.claude.unknown_option` señala la posición de `modo`
+
+### Requirement: Versión del formato
+
+Hydor MUST exigir `schema_version` y rechazar una versión mayor que la que soporta.
+
+#### Scenario: Versión futura
+
+- **GIVEN** `schema_version = 2`
+- **WHEN** se carga
+- **THEN** el diagnóstico `manifest.unsupported_version` sugiere actualizar Hydor
+
+### Requirement: Targets válidos
+
+Hydor MUST exigir al menos un target, sin duplicados, y que todos estén incluidos en el binario.
+
+#### Scenario: Target desconocido
+
+- **GIVEN** `targets = ["codex"]`
+- **WHEN** se carga
+- **THEN** el diagnóstico `manifest.unknown_target` nombra los targets disponibles
+
+#### Scenario: Lista vacía o repetida
+
+- **GIVEN** `targets = []`, o `targets = ["claude", "claude"]`
+- **WHEN** se carga
+- **THEN** termina con código 1 y el diagnóstico `manifest.invalid_targets`
