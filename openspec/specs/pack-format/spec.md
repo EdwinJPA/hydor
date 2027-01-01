@@ -102,3 +102,63 @@ Hydor MUST detenerse antes de leer más de 5.000 archivos, 10 MiB en un archivo 
 - **GIVEN** un pack con `.git/` y `node_modules/` de cualquier tamaño
 - **WHEN** se lee el pack
 - **THEN** no se recorren ni cuentan para los límites ni para el hash
+
+### Requirement: Lectura de rules
+
+Hydor MUST leer cada archivo `rules/<nombre>.md` como una rule, con frontmatter opcional.
+
+#### Scenario: Rule limitada por rutas
+
+- **GIVEN** `rules/arquitectura.md` con `paths: ["src/domain/**"]`
+- **WHEN** se lee el pack `schemas`
+- **THEN** existe `schemas:rule/arquitectura` con esa ruta
+
+#### Scenario: Rule sin frontmatter
+
+- **GIVEN** un `.md` que empieza directamente por el texto
+- **WHEN** se lee el pack
+- **THEN** es una rule sin rutas y con ese cuerpo
+
+#### Scenario: Patrón de ruta no válido
+
+- **GIVEN** `paths` con una cadena vacía, `/etc/**` o `../x`
+- **WHEN** se lee el pack
+- **THEN** el diagnóstico `pack.invalid_glob` señala su posición
+
+### Requirement: Lectura de commands
+
+Hydor MUST leer cada archivo `commands/<nombre>.md` como un command.
+
+#### Scenario: Command con pista de argumentos
+
+- **GIVEN** `commands/release-notes.md` con `argument_hint: "[tag]"`
+- **WHEN** se lee el pack
+- **THEN** existe el command con esa pista y su cuerpo conserva `$ARGUMENTS`
+
+#### Scenario: Archivo en una subcarpeta
+
+- **GIVEN** `commands/git/commit.md`
+- **WHEN** se lee el pack
+- **THEN** el diagnóstico `pack.unexpected_file` nombra la ruta
+
+### Requirement: Lectura de agents
+
+Hydor MUST leer cada archivo `agents/<nombre>.md` como un agent, con `description` obligatoria y un cuerpo que no puede estar vacío.
+
+#### Scenario: Agent completo
+
+- **GIVEN** `agents/reviewer.md` con `model: sonnet` y `skills: [review]`
+- **WHEN** se lee el pack
+- **THEN** existe el agent `reviewer` con ese modelo, esa referencia y su prompt
+
+#### Scenario: Sin prompt
+
+- **GIVEN** un agent con frontmatter y sin cuerpo
+- **WHEN** se lee el pack
+- **THEN** el diagnóstico `pack.empty_body` nombra el archivo
+
+#### Scenario: Nombre distinto del archivo
+
+- **GIVEN** `agents/reviewer.md` con `name: revisor`
+- **WHEN** se lee el pack
+- **THEN** el diagnóstico es `pack.name_mismatch`

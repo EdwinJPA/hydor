@@ -74,3 +74,73 @@ Hydor MUST rechazar dos destinos generados que sean iguales o solo difieran en m
 - **GIVEN** una skill con `Guide.md` y `guide.md`
 - **WHEN** se planea en cualquier sistema
 - **THEN** el diagnóstico `target.destination_collision` nombra los dos
+
+### Requirement: Rule en Claude Code
+
+Hydor MUST generar cada rule en `.claude/rules/<nombre>.md`, con `paths` en el frontmatter solo si tiene rutas.
+
+#### Scenario: Con rutas
+
+- **GIVEN** una rule con dos rutas y una descripción
+- **WHEN** se planea
+- **THEN** el frontmatter contiene `paths` con las dos, en su orden, y no contiene `description`
+
+#### Scenario: Sin rutas
+
+- **GIVEN** una rule sin rutas
+- **WHEN** se planea
+- **THEN** el archivo es solo el cuerpo, sin frontmatter
+
+### Requirement: Command en Claude Code
+
+Hydor MUST generar cada command en `.claude/commands/<nombre>.md`, con `description` y `argument-hint` si los tiene.
+
+#### Scenario: Command completo
+
+- **GIVEN** un command con descripción y pista de argumentos
+- **WHEN** se planea
+- **THEN** su frontmatter contiene `description` y `argument-hint`, en ese orden
+
+#### Scenario: Campo que no admite
+
+- **GIVEN** un command con `extensions.claude.paths`
+- **WHEN** se planea
+- **THEN** el diagnóstico es `target.claude.unsupported_field`
+
+### Requirement: Nombre de invocación único
+
+Hydor MUST rechazar una skill y un command con el mismo nombre, aunque vengan de packs distintos.
+
+#### Scenario: Mismo nombre
+
+- **GIVEN** `harness:skill/review` y `context:command/review`
+- **WHEN** se planea
+- **THEN** el diagnóstico `target.claude.name_collision` nombra los dos
+
+### Requirement: Agent en Claude Code
+
+Hydor MUST generar cada agent en `.claude/agents/<nombre>.md`, con las skills como lista de nombres cortos.
+
+#### Scenario: Agent con skills
+
+- **GIVEN** un agent que referencia `context:skill/review`
+- **WHEN** se planea
+- **THEN** su frontmatter contiene `skills: ["review"]`
+
+#### Scenario: Skill que no se puede precargar
+
+- **GIVEN** un agent que referencia una skill con `invocation.model: false`
+- **WHEN** se planea
+- **THEN** el aviso `target.claude.skill_not_preloadable` nombra los dos y el plan sigue
+
+#### Scenario: Modo de permisos
+
+- **GIVEN** un agent con `extensions.claude.permissionMode: plan`, y otro con `bypassPermissions`
+- **WHEN** se planea
+- **THEN** el primero se acepta y el segundo es `target.claude.needs_trust`
+
+#### Scenario: Servidores en línea
+
+- **GIVEN** un agent con `extensions.claude.mcpServers`
+- **WHEN** se planea
+- **THEN** el diagnóstico es `target.claude.typed_field_in_extensions`
