@@ -72,13 +72,14 @@ N/A.
 - El state guarda las líneas de cada bloque, no un hash: al quitar un recurso, su línea ya no sale de ningún artefacto y parecería del usuario.
 - Sin git no se avisa: no hay nada que ocultar, y el aviso saldría en cada orden.
 - `plan` en un worktree nuevo solo muestra que falta su bloque. Con hooks o servidores, también pide sus aprobaciones, que son por carpeta.
-- EXP-1 sigue sin ejecutar, porque gasta uso del plan del usuario. Se implementa el diseño publicado y se deja en un solo módulo lo que cambiaría.
+- EXP-1 confirma el diseño: Claude Code copia lo que solo ignora `.git/info/exclude`.
+- Claude Code crea los worktrees en `.claude/worktrees/`, así que una fuente `path` de fuera del repositorio no se encuentra desde ellos. Lo generado llega igual; no se reescribe la ruta, porque el manifiesto es del equipo.
 - No se ejecuta git para localizar el repositorio: `sync` funciona sin git instalado y no paga un proceso.
 - Se ignora por recurso y no con un solo `/.claude/`: el equipo puede tener sus propias skills commiteadas al lado.
 
 ## Risks
 
-- EXP-1 no confirma el diseño → `.claude/.gitignore` con el mismo bloque; cambia `git_layout`, no lo demás.
+- Otra versión de Claude Code deja de copiar lo que ignora `.git/info/exclude` → `.claude/.gitignore` con el mismo bloque; cambia `git_layout`, no lo demás.
 
 ## Architecture feedback
 

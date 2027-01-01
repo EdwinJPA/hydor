@@ -16,6 +16,7 @@ Comprobado el 2026-12-31 en Windows 11 con Rust 1.100.1 y git 2.56.1. Las prueba
 | NFR-7 | `rejects_fake_git_dir`, `a_linked_folder_is_not_used`, `links_are_not_followed` | Pasan las 3 |
 | Reglas de ignorado de git | `patterns_match_git` | Pasa |
 | `.git` que apunta a una carpeta cualquiera | `rejects_fake_git_dir` | Pasa |
+| Worktree nuevo, con Claude Code 2.1.358 en Windows | Ejecuciones 3 y 4 de `worktree-include-spike` | Llegan todos los artefactos, idénticos; `plan` solo pide las aprobaciones y el bloque |
 
 ## Review
 
@@ -26,7 +27,3 @@ Comprobado el 2026-12-31 en Windows 11 con Rust 1.100.1 y git 2.56.1. Las prueba
 ## Continuous integration
 
 `check.yml` termina en verde en Ubuntu 24.04, Windows Server 2025 y macOS 26 con el commit `b13d49b` (ejecución 53057819898).
-
-## Pending
-
-- Tarea 1.1 y escenario «Worktree nuevo» con Claude Code: EXP-1 necesita el permiso del usuario. La prueba copia lo que, según su documentación, copiaría Claude Code.

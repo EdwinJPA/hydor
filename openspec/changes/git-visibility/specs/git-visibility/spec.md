@@ -82,7 +82,7 @@ Hydor MUST listar en `.worktreeinclude` los artefactos privados y el state.
 
 #### Scenario: Worktree nuevo
 
-- **GIVEN** un proyecto sincronizado
+- **GIVEN** un proyecto sincronizado cuyas fuentes son git o están dentro del repositorio
 - **WHEN** Claude Code crea un worktree
 - **THEN** contiene los artefactos, git no los muestra y `hydor plan` en él no tiene cambios en ningún recurso ni conflictos
 
