@@ -22,7 +22,7 @@
 
 ## Questions
 
-Ninguna: las decisiones de este cambio están publicadas y confirmadas en `openspec/changes/hydor-architecture/grill-me.md`.
+Ninguna: las decisiones de este cambio están publicadas y confirmadas en `openspec/changes/archive/2026-12-31-hydor-architecture/grill-me.md`.
 
 ## Accepted assumptions
 
